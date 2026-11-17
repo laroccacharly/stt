@@ -15,3 +15,6 @@ export const cacheDirectory = (): string => join(xdgDirectory("XDG_CACHE_HOME", 
 
 // The CLI entry point, which the stt-server service runs.
 export const cliScript: string = join(import.meta.dir, "cli", "index.ts")
+
+// The Omarchy bar widget, linked into omarchy-shell's plugins by `stt plugin install`.
+export const pluginDirectory: string = join(import.meta.dir, "..", "plugin")

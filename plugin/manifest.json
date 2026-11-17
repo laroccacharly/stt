@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "stt",
+  "name": "stt",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "The microphone stt dictates from, in the Omarchy bar, and a picker to switch it.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "stt",
+    "description": "Shows which microphone stt records from and switches it to another plugged-in one.",
+    "category": "Audio",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "command": "stt"
+    },
+    "schema": [
+      { "key": "command", "type": "string", "label": "stt command", "defaultValue": "stt", "description": "The stt CLI, on PATH or an absolute path." }
+    ]
+  }
+}

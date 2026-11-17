@@ -19,6 +19,7 @@ Speech to text for Hyprland. Press **End** to start dictating and again to stop:
 bun install && bun link
 stt service install
 stt install
+stt plugin install   # optional: the Omarchy bar widget showing and switching the mic
 ```
 
 ## License

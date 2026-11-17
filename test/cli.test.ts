@@ -46,6 +46,21 @@ test.concurrent("choosing Qwen prepares its model and saves the provider", async
   expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "qwen3-asr-1.7b" })
 })
 
+test.concurrent("the mic is set and unset with stt config, and setting the provider keeps it", async () => {
+  using sandbox = new Sandbox()
+  const config = () => JSON.parse(sandbox.read("config/stt/config.json"))
+
+  expect((await sandbox.stt("config", "set", "mic", "alsa_input.usb-AT_AT2040USB")).code).toBe(0)
+  expect(config()).toEqual({ mic: "alsa_input.usb-AT_AT2040USB" })
+  expect((await providerLines(sandbox))[0]).toStartWith("* phonon-2.5-en")
+
+  await sandbox.stt("provider", "set", "openrouter")
+  expect(config()).toEqual({ mic: "alsa_input.usb-AT_AT2040USB", provider: "openrouter" })
+
+  expect((await sandbox.stt("config", "unset", "mic")).code).toBe(0)
+  expect(config()).toEqual({ provider: "openrouter" })
+})
+
 test.concurrent("transcribe prints a file's transcript without pasting or saving it", async () => {
   using server = fakeOpenRouter(200, { text: " hello file " })
   using sandbox = new Sandbox({ STT_OPENROUTER_URL: server.url })

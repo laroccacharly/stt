@@ -1,0 +1,82 @@
+// The Omarchy widget's parsing and choices (plugin/Model.js), loaded the way QML imports it: a plain script.
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { createContext, runInContext } from "node:vm"
+
+interface Node {
+  readonly name: string
+  readonly description?: string
+  readonly nickname?: string
+  readonly audio: object | null
+  readonly isSink: boolean
+  readonly isStream: boolean
+}
+interface Choice {
+  readonly device: string
+  readonly name: string
+  readonly short: string
+}
+interface Model {
+  parseMic(text: string): string
+  micChoices(nodes: ReadonlyArray<Node>): ReadonlyArray<Choice>
+  selection(mic: string, choices: ReadonlyArray<Choice>, defaultDevice: string): object
+  useMicCommand(stt: string, device: string): ReadonlyArray<string>
+}
+
+const context = {}
+createContext(context)
+runInContext(readFileSync(join(import.meta.dir, "..", "plugin", "Model.js"), "utf8"), context)
+const model: Model = runInContext("({ parseMic, micChoices, selection, useMicCommand })", context)
+
+const WEBCAM = "alsa_input.usb-046d_C922_Pro_Stream_Webcam_AB12-02.analog-stereo"
+const AT2040 = "alsa_input.usb-AT_AT2040USB_202011110001-00.mono-fallback"
+
+// The nodes on the rig: two mics, a speaker and a recording stream.
+const nodes: ReadonlyArray<Node> = [
+  { name: WEBCAM, description: "C922 Pro Stream Webcam Analog Stereo", nickname: "C922 Pro Stream Webcam", audio: {}, isSink: false, isStream: false },
+  { name: AT2040, description: "AT2040USB Mono", nickname: "AT2040USB", audio: {}, isSink: false, isStream: false },
+  { name: "alsa_output.pci-0000_0c_00.4.analog-stereo", description: "Speakers", audio: {}, isSink: true, isStream: false },
+  { name: "pw-record", audio: {}, isSink: false, isStream: true },
+]
+const choices = model.micChoices(nodes)
+
+// The VM context's objects come from another realm, so they are copied before comparing.
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+
+test("the plugged-in mics are the choices, the speaker and streams are not", () => {
+  expect(plain(choices)).toEqual([
+    { device: WEBCAM, name: "C922 Pro Stream Webcam Analog Stereo", short: "C922 Pro Stream Webcam" },
+    { device: AT2040, name: "AT2040USB Mono", short: "AT2040USB" },
+  ])
+})
+
+test("config.json's mic, none for the default source or a file that is not JSON", () => {
+  expect(model.parseMic(JSON.stringify({ provider: "openrouter", mic: AT2040 }))).toBe(AT2040)
+  expect(model.parseMic(JSON.stringify({ provider: "openrouter" }))).toBe("")
+  expect(model.parseMic("")).toBe("")
+  expect(model.parseMic('{"mic": ')).toBe("")
+})
+
+test("the selection is the configured mic, the default source without one, and flagged when unplugged", () => {
+  expect(plain(model.selection(AT2040, choices, WEBCAM))).toEqual({
+    device: AT2040,
+    name: "AT2040USB Mono",
+    short: "AT2040USB",
+    isDefault: false,
+    present: true,
+  })
+  expect(plain(model.selection("", choices, WEBCAM))).toMatchObject({ device: WEBCAM, short: "C922 Pro Stream Webcam", isDefault: true, present: true })
+  expect(plain(model.selection("alsa_input.gone", choices, WEBCAM))).toEqual({
+    device: "alsa_input.gone",
+    name: "alsa_input.gone",
+    short: "alsa_input.gone",
+    isDefault: false,
+    present: false,
+  })
+})
+
+test("picking a mic sets it with stt config, and the default source unsets it", () => {
+  expect([...model.useMicCommand("stt", AT2040)]).toEqual(["stt", "config", "set", "mic", AT2040])
+  expect([...model.useMicCommand("stt", "")]).toEqual(["stt", "config", "unset", "mic"])
+})

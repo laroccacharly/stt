@@ -2,15 +2,18 @@ import { BunServices } from "@effect/platform-bun"
 import { Layer, Logger } from "effect"
 import * as Credentials from "effect-lib/credentials"
 import * as FileLogger from "effect-lib/logger"
+import { pluginCommand } from "effect-lib/omarchy-plugin"
 import { Command } from "effect/cli"
 import { SttClient } from "../../client/index.ts"
 import packageJson from "../../package.json" with { type: "json" }
 import { Ffmpeg } from "../audio/ffmpeg.ts"
 import { Microphone } from "../audio/microphone.ts"
+import { configStore } from "../config/config.ts"
 import { Notifier } from "../desktop/notifier.ts"
 import { Paster } from "../desktop/paster.ts"
 import { History } from "../history/history.ts"
 import { ApiKey, OpenRouter } from "../openrouter/openrouter.ts"
+import { pluginDirectory } from "../paths.ts"
 import { Phonon } from "../phonon/phonon.ts"
 import { Qwen } from "../qwen/qwen.ts"
 import { toggleCommand, toggleDictation, transcribeCommand } from "./commands/dictation.ts"
@@ -30,6 +33,7 @@ const stt = Command.make("stt", {}, () => toggleDictation).pipe(
     toggleCommand,
     transcribeCommand,
     providerCommand,
+    configStore.commands(),
     historyCommand,
     ...secrets.commands,
     installCommand,
@@ -37,6 +41,7 @@ const stt = Command.make("stt", {}, () => toggleDictation).pipe(
     phononCommand,
     serverCommand,
     serviceCommand,
+    pluginCommand({ root: pluginDirectory }),
   ])
 )
 

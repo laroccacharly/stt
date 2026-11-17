@@ -63,6 +63,21 @@ test.concurrent("silence pastes nothing but is still saved", async () => {
   expect((await sandbox.stt("history", "ls")).stdout).toContain("openrouter (microsoft/mai-transcribe-2)  (no speech)")
 })
 
+test.concurrent("dictation records from the configured mic, read when it starts", async () => {
+  using fixture = await openRouterSandbox(200, { text: "hello" })
+  const { sandbox } = fixture
+  const recorded = sandbox.path("pw-record-args")
+  sandbox.script("pw-record", `echo "$*" >> "${recorded}"; exec cat /dev/zero`)
+
+  await sandbox.dictate(100)
+  await sandbox.stt("config", "set", "mic", "alsa_input.usb-AT_AT2040USB")
+  await sandbox.dictate(100)
+
+  const [first, second] = sandbox.read("pw-record-args").trimEnd().split("\n")
+  expect(first).not.toContain("--target")
+  expect(second).toContain("--target alsa_input.usb-AT_AT2040USB -")
+})
+
 test.concurrent("the microphone dying is notified", async () => {
   using fixture = await openRouterSandbox(200, { text: "unused" })
   const { sandbox } = fixture

@@ -2,6 +2,7 @@ import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Scope, Stream } f
 import { Overlay, layer as overlayLayer } from "overlay"
 import { Microphone } from "../audio/microphone.ts"
 import { concatenate, level } from "../audio/pcm.ts"
+import { currentMic } from "../config/config.ts"
 import { Notifier, notifyingErrors } from "../desktop/notifier.ts"
 import { Paster } from "../desktop/paster.ts"
 import { History } from "../history/history.ts"
@@ -23,13 +24,15 @@ export interface DictationTranscriber<E, R> {
   readonly transcribe: (pcm: Uint8Array) => Effect.Effect<DictationTranscript, E, R>
 }
 
-// Records until `stop` completes, showing the loudness on the overlay.
+// Records from the configured mic until `stop` completes, showing the loudness on the overlay.
 const recordUntil = Effect.fnUntraced(function* (stop: Effect.Effect<void>) {
   const overlay = yield* Overlay
   const microphone = yield* Microphone
+  // Read on every dictation, so switching the mic needs no restart.
+  const mic = yield* currentMic
   const chunks: Uint8Array[] = []
   yield* overlay.phase("listening")
-  yield* microphone.chunks.pipe(
+  yield* microphone.chunks(mic).pipe(
     Stream.interruptWhen(stop),
     Stream.runForEach((chunk) => {
       chunks.push(chunk)
