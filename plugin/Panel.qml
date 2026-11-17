@@ -13,7 +13,7 @@ Panel {
   ipcTarget: "stt"
   manageIpc: false
 
-  property string cursorId: "default"
+  property string cursorId: ""
   property bool cursorActive: false
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
@@ -27,14 +27,21 @@ Panel {
   readonly property string glyph: current.present ? Model.glyphs.mic : Model.glyphs.micOff
 
   readonly property var cursorOrder: {
-    var order = ["default"]
-    for (var i = 0; i < stt.choices.length; i++) order.push("choice:" + i)
+    var order = []
+    for (var i = 0; i < stt.providers.length; i++) order.push("provider:" + i)
+    order.push("default")
+    for (var j = 0; j < stt.choices.length; j++) order.push("choice:" + j)
     return order
   }
 
+  function micLine() {
+    if (!current.present && !current.isDefault) return current.device + " is not plugged in; recording from the default source"
+    return "Records from " + current.name + (current.isDefault ? " (default source)" : "")
+  }
+
   function tooltip() {
-    if (!current.present && !current.isDefault) return "stt: " + current.device + " is not plugged in; recording from the default source"
-    return "stt records from " + current.name + (current.isDefault ? " (default source)" : "")
+    var lines = ["stt" + (stt.provider !== null ? ": " + stt.provider.label : ""), micLine()]
+    return lines.join("\n")
   }
 
   function setCursor(id) {
@@ -49,7 +56,10 @@ Panel {
   }
 
   function activate(id) {
-    if (id === "default") stt.useMic("")
+    if (id.indexOf("provider:") === 0) {
+      var provider = stt.providers[Number(id.slice("provider:".length))]
+      if (provider) stt.useProvider(provider)
+    } else if (id === "default") stt.useMic("")
     else if (id.indexOf("choice:") === 0) {
       var choice = stt.choices[Number(id.slice("choice:".length))]
       if (choice) stt.useMic(choice.device)
@@ -61,11 +71,11 @@ Panel {
 
   onOpenedChanged: if (opened) {
     cursorActive = false
-    cursorId = "default"
+    cursorId = cursorOrder[0]
     stt.refresh()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
-  onCursorOrderChanged: if (cursorOrder.indexOf(cursorId) === -1) cursorId = "default"
+  onCursorOrderChanged: if (cursorOrder.indexOf(cursorId) === -1) cursorId = cursorOrder[0]
 
   Service {
     id: stt
@@ -130,8 +140,41 @@ Panel {
           width: panelFlick.width
           spacing: Style.space(4)
 
+          // A switch to a local model downloads it first, which can take a while.
+          Text {
+            textFormat: Text.PlainText
+            visible: text !== ""
+            width: parent.width
+            text: stt.lastError !== "" ? stt.lastError : stt.actionStatus
+            color: stt.lastError !== "" ? root.urgent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WrapAnywhere
+          }
+
           PanelSectionHeader {
-            text: "STT RECORDS FROM"
+            text: "PROVIDER"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Repeater {
+            model: stt.providers.length
+
+            ActionRow {
+              required property int index
+              readonly property var provider: stt.providers[index] || ({})
+              rowId: "provider:" + index
+              icon: provider.current ? Model.glyphs.check : ""
+              title: provider.label
+              subtitle: provider.name
+            }
+          }
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
+            text: "MICROPHONE"
             foreground: root.foreground
             fontFamily: root.fontFamily
           }
@@ -140,7 +183,7 @@ Panel {
             textFormat: Text.PlainText
             visible: text !== ""
             width: parent.width
-            text: stt.lastError !== "" ? stt.lastError : (!root.current.present && !root.current.isDefault ? root.current.device + " is not plugged in" : "")
+            text: !root.current.present && !root.current.isDefault ? root.current.device + " is not plugged in" : ""
             color: root.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall

@@ -22,6 +22,19 @@ test.concurrent("provider set is remembered and listed, and phonon defaults", as
   expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "openrouter" })
 })
 
+test.concurrent("provider ls --json lists the providers for the bar widget, marking the one in use", async () => {
+  using sandbox = new Sandbox()
+  await sandbox.stt("provider", "set", "openrouter")
+
+  const listed = JSON.parse((await sandbox.stt("provider", "ls", "--json")).stdout)
+
+  expect(listed).toEqual([
+    { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
+    { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)", current: false },
+    { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
+  ])
+})
+
 test.concurrent("provider set rejects an unknown provider", async () => {
   using sandbox = new Sandbox()
 

@@ -1,5 +1,5 @@
 import { Console, Effect, Option } from "effect"
-import { Argument, Command, Prompt } from "effect/cli"
+import { Argument, Command, Flag, Prompt } from "effect/cli"
 import { currentProvider, saveProvider } from "../../config/config.ts"
 import { Phonon } from "../../phonon/phonon.ts"
 import { PROVIDERS, ProviderName } from "../../provider/provider.ts"
@@ -15,13 +15,24 @@ const marker = (name: ProviderName, current: ProviderName) => {
   return " "
 }
 
-const list = Command.make("ls", {}, () =>
-  Effect.gen(function* () {
-    const current = yield* currentProvider
-    for (const name of NAMES) {
-      yield* Console.log(`${marker(name, current)} ${name.padEnd(NAME_WIDTH)}  ${PROVIDERS[name].label}`)
-    }
-  })
+const printTable = (current: ProviderName) =>
+  Effect.forEach(NAMES, (name) => Console.log(`${marker(name, current)} ${name.padEnd(NAME_WIDTH)}  ${PROVIDERS[name].label}`), { discard: true })
+
+// For the bar widget, which lists the providers without knowing them.
+const printJson = (current: ProviderName) =>
+  Console.log(JSON.stringify(NAMES.map((name) => ({ name, label: PROVIDERS[name].label, current: name === current }))))
+
+const json = Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("Print the providers as JSON: [{ name, label, current }]"))
+
+const list = Command.make("ls", { json }, ({ json }) =>
+  currentProvider.pipe(
+    Effect.flatMap((current) => {
+      if (json) {
+        return printJson(current)
+      }
+      return printTable(current)
+    })
+  )
 ).pipe(Command.withDescription("List the providers, marking the one in use"))
 
 const choose = Effect.gen(function* () {

@@ -1,5 +1,5 @@
-// Pure helpers for the stt widget: read the mic from stt's config.json, list the PipeWire sources to pick from, and
-// build the command a pick runs. No QML here, so the tests load it in a plain JS context.
+// Pure helpers for the stt widget: read the mic from stt's config.json, list the PipeWire sources and the providers
+// to pick from, and build the command a pick runs. No QML here, so the tests load it in a plain JS context.
 
 // The mic's PipeWire node name from config.json, or "" when stt records from the default source.
 function parseMic(text) {
@@ -48,6 +48,29 @@ function selection(mic, choices, defaultDevice) {
 function useMicCommand(stt, device) {
   if (device === "") return [stt, "config", "unset", "mic"]
   return [stt, "config", "set", "mic", device]
+}
+
+// The providers from `stt provider ls --json`: [{name, label, current}], or [] when the text is not that.
+function parseProviders(text) {
+  try {
+    var raw = JSON.parse(String(text || ""))
+    if (!(raw instanceof Array)) return []
+    return raw.map(function (p) {
+      return { name: String(p.name), label: String(p.label), current: p.current === true }
+    })
+  } catch (e) {
+    return []
+  }
+}
+
+function currentProvider(providers) {
+  for (var i = 0; i < providers.length; i++) if (providers[i].current) return providers[i]
+  return null
+}
+
+// `stt provider set`, not `stt config set provider`: it downloads a local model first, rather than during a dictation.
+function useProviderCommand(stt, name) {
+  return [stt, "provider", "set", name]
 }
 
 // Nerd Font Material glyphs.

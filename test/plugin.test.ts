@@ -17,17 +17,25 @@ interface Choice {
   readonly name: string
   readonly short: string
 }
+interface Provider {
+  readonly name: string
+  readonly label: string
+  readonly current: boolean
+}
 interface Model {
   parseMic(text: string): string
   micChoices(nodes: ReadonlyArray<Node>): ReadonlyArray<Choice>
   selection(mic: string, choices: ReadonlyArray<Choice>, defaultDevice: string): object
   useMicCommand(stt: string, device: string): ReadonlyArray<string>
+  parseProviders(text: string): ReadonlyArray<Provider>
+  currentProvider(providers: ReadonlyArray<Provider>): Provider | null
+  useProviderCommand(stt: string, name: string): ReadonlyArray<string>
 }
 
 const context = {}
 createContext(context)
 runInContext(readFileSync(join(import.meta.dir, "..", "plugin", "Model.js"), "utf8"), context)
-const model: Model = runInContext("({ parseMic, micChoices, selection, useMicCommand })", context)
+const model: Model = runInContext("({ parseMic, micChoices, selection, useMicCommand, parseProviders, currentProvider, useProviderCommand })", context)
 
 const WEBCAM = "alsa_input.usb-046d_C922_Pro_Stream_Webcam_AB12-02.analog-stereo"
 const AT2040 = "alsa_input.usb-AT_AT2040USB_202011110001-00.mono-fallback"
@@ -79,4 +87,18 @@ test("the selection is the configured mic, the default source without one, and f
 test("picking a mic sets it with stt config, and the default source unsets it", () => {
   expect([...model.useMicCommand("stt", AT2040)]).toEqual(["stt", "config", "set", "mic", AT2040])
   expect([...model.useMicCommand("stt", "")]).toEqual(["stt", "config", "unset", "mic"])
+})
+
+test("the providers from stt provider ls --json, the current one, and the command that switches", () => {
+  const providers = model.parseProviders(
+    JSON.stringify([
+      { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
+      { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
+    ])
+  )
+  expect(plain(model.currentProvider(providers))).toEqual({ name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true })
+  expect(model.parseProviders("")).toEqual([])
+  expect(model.parseProviders("{}")).toEqual([])
+  expect(model.currentProvider([])).toBeNull()
+  expect([...model.useProviderCommand("stt", "qwen3-asr-1.7b")]).toEqual(["stt", "provider", "set", "qwen3-asr-1.7b"])
 })
