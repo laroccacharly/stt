@@ -121,7 +121,7 @@ test.concurrent("install binds End in Hyprland and uninstall removes it", async 
 
   expect(readFileSync(config, "utf8")).toBe(`require("hypr.bindings")\nrequire("hypr.stt")\n`)
   const binding = readFileSync(sandbox.path("home", ".config", "hypr", "stt.lua"), "utf8")
-  expect(binding).toBe(`o.bind("END", "Toggle speech to text", "stt toggle")\n`)
+  expect(binding).toMatch(new RegExp(`^o\\.bind\\("END", "Toggle speech to text", "/\\S*/bun ${CLI} toggle"\\)\n$`, "u"))
 
   expect((await sandbox.stt("uninstall")).code).toBe(0)
 

@@ -1,7 +1,9 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Console, Effect, FileSystem, Schema } from "effect"
+import * as Systemd from "effect-lib/systemd"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { cliScript } from "../paths.ts"
 
 export class HyprlandError extends Schema.TaggedError<HyprlandError>()("HyprlandError", {
   message: Schema.String,
@@ -15,8 +17,8 @@ const configPath = () => join(hyprDirectory(), "hyprland.lua")
 
 const failed = (cause: { readonly message: string }) => new HyprlandError({ message: cause.message })
 
-// Hyprland's PATH has bun's global bin directory, where `bun link` put `stt`.
-const BINDING = `o.bind("END", "Toggle speech to text", "stt toggle")`
+// Absolute paths: Hyprland's PATH depends on how the session was started (greetd does not read ~/.bashrc), so it may lack bun's global bin.
+const binding = (bun: string) => `o.bind("END", "Toggle speech to text", "${bun} ${cliScript} toggle")`
 
 const withRequireLine = (config: string) => {
   if (config.split("\n").some((line) => line.trim() === REQUIRE_LINE)) {
@@ -54,7 +56,8 @@ const rewriteConfig = Effect.fnUntraced(function* (change: (config: string) => s
 // Binds End to `stt toggle` in Hyprland.
 export const install = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
-  yield* fs.writeFileString(bindingPath(), `${BINDING}\n`).pipe(Effect.mapError(failed))
+  const bun = yield* Systemd.stableBun().pipe(Effect.mapError(failed))
+  yield* fs.writeFileString(bindingPath(), `${binding(bun)}\n`).pipe(Effect.mapError(failed))
   yield* rewriteConfig(withRequireLine)
   yield* reload
   yield* Console.log(`Installed the End binding in ${bindingPath()}`)
