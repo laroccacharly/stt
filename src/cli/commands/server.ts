@@ -4,10 +4,8 @@ import * as Systemd from "effect-lib/systemd"
 import { Command, Flag } from "effect/cli"
 import { currentProvider } from "../../config/config.ts"
 import { cliScript } from "../../paths.ts"
-import { Phonon } from "../../phonon/phonon.ts"
 import { PROVIDERS, type ProviderName } from "../../provider/provider.ts"
-import { transcriberFor } from "../../provider/transcriber.ts"
-import { Qwen } from "../../qwen/qwen.ts"
+import { stopOtherLocalProviders, transcriberFor } from "../../provider/transcriber.ts"
 import { startServer } from "../../server/server.ts"
 import { dictate, makeDictations } from "../../session/dictation.ts"
 import { transcribeFile, transcribePcm } from "../../session/transcribe-file.ts"
@@ -40,8 +38,7 @@ export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe
         Effect.gen(function* () {
           const provider = yield* currentProvider
           if (provider !== lastProvider) {
-            if (provider !== "phonon-2.5-en") yield* (yield* Phonon).stop
-            if (provider !== "qwen3-asr-1.7b") yield* (yield* Qwen).stop
+            yield* stopOtherLocalProviders(provider)
             lastProvider = provider
           }
           const text = yield* run(provider)

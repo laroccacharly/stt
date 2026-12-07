@@ -8,9 +8,11 @@ import { SttClient } from "../../client/index.ts"
 import packageJson from "../../package.json" with { type: "json" }
 import { Ffmpeg } from "../audio/ffmpeg.ts"
 import { Microphone } from "../audio/microphone.ts"
+import { Cohere, CohereNano } from "../cohere/cohere.ts"
 import { configStore } from "../config/config.ts"
 import { Notifier } from "../desktop/notifier.ts"
 import { Paster } from "../desktop/paster.ts"
+import { FluidSpeech } from "../fluid/fluid.ts"
 import { History } from "../history/history.ts"
 import { ApiKey, OpenRouter } from "../openrouter/openrouter.ts"
 import { pluginDirectory } from "../paths.ts"
@@ -53,6 +55,9 @@ const AppLive = Layer.mergeAll(
   Notifier.layer,
   Paster.layer,
   Phonon.layer,
+  FluidSpeech.layer,
+  Cohere.layer,
+  CohereNano.layer,
   Qwen.layer,
   OpenRouter.layer,
   Layer.succeed(Logger.LogToStderr, true)

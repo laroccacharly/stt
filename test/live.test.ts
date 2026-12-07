@@ -15,7 +15,7 @@ const SPEECH = {
 const words = (text: string) =>
   text
     .toLowerCase()
-    .replaceAll("mr.", "mister")
+    .replaceAll(/\bmr\.?\b/gu, "mister")
     .replaceAll(/[^a-z ]/gu, "")
     .split(/\s+/u)
     .filter((word) => word !== "")
@@ -76,6 +76,29 @@ live(
   },
   360_000
 )
+
+for (const provider of ["fluid-speech-pro", "cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"] as const) {
+  live(
+    `${provider} transcribes real speech`,
+    async () => {
+      using sandbox = new Sandbox({ HOME: homedir(), XDG_CACHE_HOME: process.env["XDG_CACHE_HOME"] ?? join(homedir(), ".cache") })
+      rmSync(join(sandbox.bin, "uv"))
+      const set = await sandbox.stt("provider", "set", provider)
+      expect(set.code).toBe(0)
+      await sandbox.startServer()
+      try {
+        for (const [fixture, expected] of Object.entries(SPEECH)) {
+          const transcribed = await sandbox.stt("transcribe", wavOf(sandbox, fixture))
+          expect(transcribed.code).toBe(0)
+          expect(words(transcribed.stdout)).toBe(expected)
+        }
+      } finally {
+        await sandbox.stopServer()
+      }
+    },
+    360_000
+  )
+}
 
 live(
   "OpenRouter transcribes real speech with the key from the keyring",

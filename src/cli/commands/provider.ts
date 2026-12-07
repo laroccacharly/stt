@@ -1,9 +1,8 @@
 import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag, Prompt } from "effect/cli"
 import { currentProvider, saveProvider } from "../../config/config.ts"
-import { Phonon } from "../../phonon/phonon.ts"
 import { PROVIDERS, ProviderName } from "../../provider/provider.ts"
-import { Qwen } from "../../qwen/qwen.ts"
+import { prepareLocalProvider } from "../../provider/transcriber.ts"
 
 const NAMES = ProviderName.literals
 const NAME_WIDTH = Math.max(...NAMES.map((name) => name.length))
@@ -43,11 +42,8 @@ const choose = Effect.gen(function* () {
 
 // The server reads the selected provider for each transcription.
 const switchTo = Effect.fnUntraced(function* (provider: ProviderName) {
-  if (provider === "phonon-2.5-en") {
-    // Downloads the model and its dependencies now, where their progress shows, rather than during a dictation.
-    yield* (yield* Phonon).prepare
-  }
-  if (provider === "qwen3-asr-1.7b") yield* (yield* Qwen).prepare
+  // Downloads a local model and its dependencies now, where their progress shows, rather than during a dictation.
+  yield* prepareLocalProvider(provider)
   yield* saveProvider(provider)
   yield* Console.log(`Using ${PROVIDERS[provider].label}`)
 })

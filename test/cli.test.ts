@@ -10,15 +10,18 @@ const providerLines = async (sandbox: Sandbox) => (await sandbox.stt("provider",
 test.concurrent("provider set is remembered and listed, and phonon defaults", async () => {
   using sandbox = new Sandbox()
   expect(await providerLines(sandbox)).toEqual([
-    "* phonon-2.5-en   Phonon-2.5 English (local)",
-    "  qwen3-asr-1.7b  Qwen3-ASR 1.7B (local GPU)",
-    "  openrouter      OpenRouter (MAI-Transcribe 2)",
+    "* phonon-2.5-en               Phonon-2.5 English (local)",
+    "  fluid-speech-pro            Fluid Speech Pro (local CPU)",
+    "  cohere-transcribe-2.0       Cohere Transcribe 2.0 (local GPU)",
+    "  cohere-transcribe-2.0-nano  Cohere Transcribe 2.0 Nano (local GPU)",
+    "  qwen3-asr-1.7b              Qwen3-ASR 1.7B (local GPU)",
+    "  openrouter                  OpenRouter (MAI-Transcribe 2)",
   ])
 
   const set = await sandbox.stt("provider", "set", "openrouter")
 
   expect(set.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
-  expect((await providerLines(sandbox))[2]).toStartWith("* openrouter")
+  expect((await providerLines(sandbox))[5]).toStartWith("* openrouter")
   expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "openrouter" })
 })
 
@@ -30,6 +33,9 @@ test.concurrent("provider ls --json lists the providers for the bar widget, mark
 
   expect(listed).toEqual([
     { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
+    { name: "fluid-speech-pro", label: "Fluid Speech Pro (local CPU)", current: false },
+    { name: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0 (local GPU)", current: false },
+    { name: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano (local GPU)", current: false },
     { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)", current: false },
     { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
   ])
@@ -57,6 +63,22 @@ test.concurrent("choosing Qwen prepares its model and saves the provider", async
   expect((await sandbox.stt("provider", "set", "qwen3-asr-1.7b")).code).toBe(0)
   expect(sandbox.read("uv")).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "qwen.py")} --prepare\n`)
   expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "qwen3-asr-1.7b" })
+})
+
+test.concurrent("choosing Fluid Speech Pro or Cohere 2 prepares their models and saves the provider", async () => {
+  using sandbox = new Sandbox()
+  expect((await sandbox.stt("provider", "set", "fluid-speech-pro")).code).toBe(0)
+  expect((await sandbox.stt("provider", "set", "cohere-transcribe-2.0")).code).toBe(0)
+  expect((await sandbox.stt("provider", "set", "cohere-transcribe-2.0-nano")).code).toBe(0)
+  expect(sandbox.read("uv")).toBe(
+    [
+      `run --quiet --script ${sandbox.path("cache", "stt", "fluid.py")} --prepare`,
+      `run --quiet --script ${sandbox.path("cache", "stt", "cohere.py")} --prepare`,
+      `run --quiet --script ${sandbox.path("cache", "stt", "cohere_nano.py")} --prepare`,
+    ].join("\n") + "\n"
+  )
+  expect(existsSync(sandbox.path("cache", "stt", "cohere_v2.py"))).toBe(true)
+  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "cohere-transcribe-2.0-nano" })
 })
 
 test.concurrent("the mic is set and unset with stt config, and setting the provider keeps it", async () => {
