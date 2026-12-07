@@ -2,11 +2,12 @@ import { Console, Effect, Option, Semaphore } from "effect"
 import { CredentialsError } from "effect-lib/credentials"
 import * as Systemd from "effect-lib/systemd"
 import { Command, Flag } from "effect/cli"
-import { currentProvider } from "../../config/config.ts"
+import { currentMic, currentProvider, saveMic, saveProvider } from "../../config/config.ts"
 import { cliScript } from "../../paths.ts"
 import { PROVIDERS, type ProviderName } from "../../provider/provider.ts"
-import { stopOtherLocalProviders, transcriberFor } from "../../provider/transcriber.ts"
-import { startServer } from "../../server/server.ts"
+import { prepareLocalProvider, stopOtherLocalProviders, transcriberFor } from "../../provider/transcriber.ts"
+import { startServer, type ApiFailure, type SettingsApi } from "../../server/server.ts"
+import { providerChoices, type SettingsSnapshot, type SwitchingTo } from "../../server/settings.ts"
 import { dictate, makeDictations } from "../../session/dictation.ts"
 import { transcribeFile, transcribePcm } from "../../session/transcribe-file.ts"
 
@@ -31,6 +32,61 @@ export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe
     const lock = yield* Semaphore.make(1)
     // The provider the previous transcription used, so the local model is unloaded only when it changes.
     let lastProvider: ProviderName | null = null
+    let switchingTo: SwitchingTo | null = null
+    let switchError: string | null = null
+
+    const settingsSnapshot: Effect.Effect<SettingsSnapshot, ApiFailure, Effect.Services<ReturnType<typeof transcribeFile>>> = Effect.gen(function* () {
+      const provider = yield* currentProvider
+      const mic = yield* currentMic
+      return {
+        provider,
+        providers: providerChoices(provider),
+        mic: Option.getOrElse(mic, () => ""),
+        switchingTo,
+        switchError,
+      }
+    })
+
+    const settings: SettingsApi = {
+      get: settingsSnapshot.pipe(Effect.provide(context)),
+      setMic: (mic) => saveMic(Option.filter(Option.some(mic), (value) => value !== "")).pipe(Effect.andThen(settingsSnapshot), Effect.provide(context)),
+      setProvider: (provider) =>
+        Effect.gen(function* () {
+          if (switchingTo !== null) {
+            return yield* Effect.fail({ message: `Already switching to ${switchingTo.label}`, status: 409 })
+          }
+          const current = yield* currentProvider
+          if (current === provider) {
+            switchError = null
+            return yield* settingsSnapshot
+          }
+          switchingTo = { name: provider, label: PROVIDERS[provider].label }
+          switchError = null
+          // Prepare (download dependencies/weights) outside the transcription lock so active dictations aren't blocked.
+          yield* Effect.gen(function* () {
+            yield* prepareLocalProvider(provider)
+            yield* lock.withPermit(
+              Effect.gen(function* () {
+                yield* saveProvider(provider)
+                yield* stopOtherLocalProviders(provider)
+                lastProvider = provider
+              })
+            )
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                switchError = error.message
+              })
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                switchingTo = null
+              })
+            )
+          )
+          return yield* settingsSnapshot
+        }).pipe(Effect.provide(context)),
+    }
 
     // One transcription at a time, with the current provider.
     const transcribing = <A, E, R>(run: (provider: ProviderName) => Effect.Effect<A, E, R>) =>
@@ -64,7 +120,8 @@ export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe
         transcribe: (path) => transcribing((provider) => transcribeFile(path, provider)).pipe(Effect.provide(context)),
       },
       port,
-      Option.some(dictations)
+      Option.some(dictations),
+      Option.some(settings)
     )
     yield* Effect.logInfo(`stt server listening at ${server.url.href}`)
     return yield* Effect.never.pipe(Effect.ensuring(Effect.promise(() => server.stop())))

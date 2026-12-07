@@ -16,8 +16,8 @@ Panel {
   property string cursorId: ""
   property bool cursorActive: false
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar && bar.foreground !== undefined ? bar.foreground : Color.foreground
+  readonly property color urgent: bar && bar.urgent !== undefined ? bar.urgent : Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color hoverFill: bar ? Style.hoverFillFor(bar.foreground, Color.accent) : "transparent"
@@ -40,8 +40,8 @@ Panel {
   }
 
   function tooltip() {
-    var lines = ["stt" + (stt.provider !== null ? ": " + stt.provider.label : ""), micLine()]
-    return lines.join("\n")
+    var header = !stt.reachable ? "stt (server not running)" : "stt" + (stt.provider !== null ? ": " + stt.provider.label : "")
+    return [header, micLine()].join("\n")
   }
 
   function setCursor(id) {
@@ -97,7 +97,7 @@ Panel {
     bar: root.bar
     text: root.glyph
     active: !root.current.present
-    dimmed: stt.busy
+    dimmed: stt.busy || !stt.reachable
     tooltipText: root.tooltip()
     onPressed: function(buttonCode) { root.toggle() }
   }
@@ -140,13 +140,13 @@ Panel {
           width: panelFlick.width
           spacing: Style.space(4)
 
-          // A switch to a local model downloads it first, which can take a while.
+          // Server offline notice, switch progress, or last error.
           Text {
             textFormat: Text.PlainText
             visible: text !== ""
             width: parent.width
-            text: stt.lastError !== "" ? stt.lastError : stt.actionStatus
-            color: stt.lastError !== "" ? root.urgent : root.dim
+            text: stt.statusText
+            color: stt.statusIsError ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WrapAnywhere
@@ -166,8 +166,8 @@ Panel {
               readonly property var provider: stt.providers[index] || ({})
               rowId: "provider:" + index
               icon: provider.current ? Model.glyphs.check : ""
-              title: provider.label
-              subtitle: provider.name
+              title: provider.label || ""
+              subtitle: provider.name || ""
             }
           }
 
@@ -205,8 +205,8 @@ Panel {
               readonly property var choice: stt.choices[index] || ({})
               rowId: "choice:" + index
               icon: !root.current.isDefault && choice.device === root.current.device ? Model.glyphs.check : ""
-              title: choice.name
-              subtitle: choice.device
+              title: choice.name || ""
+              subtitle: choice.device || ""
             }
           }
         }

@@ -1,14 +1,13 @@
-// Pure helpers for the stt widget: read the mic from stt's config.json, list the PipeWire sources and the providers
-// to pick from, and build the command a pick runs. No QML here, so the tests load it in a plain JS context.
+// Pure helpers for the stt widget: parse stt-server's `/v1/settings` response and list PipeWire sources.
+// No QML here, so the tests load it in a plain JS context.
 
-// The mic's PipeWire node name from config.json, or "" when stt records from the default source.
-function parseMic(text) {
-  try {
-    var raw = JSON.parse(String(text || ""))
-    return raw && typeof raw.mic === "string" ? raw.mic : ""
-  } catch (e) {
-    return ""
-  }
+var DEFAULT_SERVER_URL = "http://127.0.0.1:4318"
+
+function normalizeServerUrl(url) {
+  var trimmed = String(url || "")
+    .trim()
+    .replace(/\/+$/, "")
+  return trimmed !== "" ? trimmed : DEFAULT_SERVER_URL
 }
 
 // The audio sources plugged in, from Quickshell's PipeWire nodes: [{device, name, short}], name being the description
@@ -44,33 +43,31 @@ function selection(mic, choices, defaultDevice) {
   }
 }
 
-// The `stt config` command that makes stt record from `device`, or from the default source when it is "".
-function useMicCommand(stt, device) {
-  if (device === "") return [stt, "config", "unset", "mic"]
-  return [stt, "config", "set", "mic", device]
-}
-
-// The providers from `stt provider ls --json`: [{name, label, current}], or [] when the text is not that.
-function parseProviders(text) {
+// Parses stt-server's GET/PUT `/v1/settings` JSON snapshot, or null when unreadable.
+function parseSettings(text) {
   try {
     var raw = JSON.parse(String(text || ""))
-    if (!(raw instanceof Array)) return []
-    return raw.map(function (p) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.providers)) return null
+    var providers = raw.providers.map(function (p) {
       return { name: String(p.name), label: String(p.label), current: p.current === true }
     })
+    var switchingTo =
+      raw.switchingTo && typeof raw.switchingTo === "object" ? { name: String(raw.switchingTo.name), label: String(raw.switchingTo.label) } : null
+    return {
+      provider: typeof raw.provider === "string" ? raw.provider : "",
+      providers: providers,
+      mic: typeof raw.mic === "string" ? raw.mic : "",
+      switchingTo: switchingTo,
+      switchError: typeof raw.switchError === "string" ? raw.switchError : "",
+    }
   } catch (e) {
-    return []
+    return null
   }
 }
 
 function currentProvider(providers) {
   for (var i = 0; i < providers.length; i++) if (providers[i].current) return providers[i]
   return null
-}
-
-// `stt provider set`, not `stt config set provider`: it downloads a local model first, rather than during a dictation.
-function useProviderCommand(stt, name) {
-  return [stt, "provider", "set", name]
 }
 
 // Nerd Font Material glyphs.

@@ -2,24 +2,30 @@
   "schemaVersion": 1,
   "id": "stt",
   "name": "stt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
-  "description": "The microphone stt dictates from, in the Omarchy bar, and a picker to switch it.",
+  "description": "The transcription provider and microphone stt uses, in the Omarchy bar, backed by stt-server.",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "Panel.qml"
   },
   "barWidget": {
     "displayName": "stt",
-    "description": "Shows which microphone stt records from and switches it to another plugged-in one.",
+    "description": "Shows and switches stt's transcription provider and microphone via stt-server.",
     "category": "Audio",
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "command": "stt"
+      "serverUrl": "http://127.0.0.1:4318"
     },
     "schema": [
-      { "key": "command", "type": "string", "label": "stt command", "defaultValue": "stt", "description": "The stt CLI, on PATH or an absolute path." }
+      {
+        "key": "serverUrl",
+        "type": "string",
+        "label": "stt-server URL",
+        "defaultValue": "http://127.0.0.1:4318",
+        "description": "Base URL of stt-server (default http://127.0.0.1:4318)."
+      }
     ]
   }
 }

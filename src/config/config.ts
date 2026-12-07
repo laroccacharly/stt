@@ -21,3 +21,14 @@ export const currentProvider = loadConfig.pipe(Effect.map((config) => config.pro
 export const currentMic = loadConfig.pipe(Effect.map((config) => Option.fromUndefinedOr(config.mic)))
 
 export const saveProvider = (provider: ProviderName) => loadConfig.pipe(Effect.flatMap((config) => configStore.save({ ...config, provider })))
+
+export const saveMic = (mic: Option.Option<string>) =>
+  loadConfig.pipe(
+    Effect.flatMap((config) => {
+      if (Option.isSome(mic)) {
+        return configStore.save({ ...config, mic: mic.value })
+      }
+      const { mic: _mic, ...rest } = config
+      return configStore.save(rest)
+    })
+  )

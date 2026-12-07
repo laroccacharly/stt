@@ -1,6 +1,6 @@
 {
   "name": "stt",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "private": true,
   "description": "Speech to text for Hyprland: press End, speak, press End again",
   "license": "MIT",
@@ -19,7 +19,7 @@
   "dependencies": {
     "@effect/platform-bun": "4.1.2",
     "effect": "4.1.2",
-    "effect-lib": "github:laroccacharly/effect-lib#v0.37.5",
+    "effect-lib": "github:laroccacharly/effect-lib#v0.47.0",
     "overlay": "github:laroccacharly/overlay#v0.1.1"
   },
   "devDependencies": {

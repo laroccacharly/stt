@@ -1,4 +1,4 @@
-// The Omarchy widget's parsing and choices (plugin/Model.js), loaded the way QML imports it: a plain script.
+// The Omarchy widget's settings parsing and PipeWire mic choices (plugin/Model.js), loaded the way QML imports it: a plain script.
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -22,20 +22,25 @@ interface Provider {
   readonly label: string
   readonly current: boolean
 }
+interface Settings {
+  readonly provider: string
+  readonly providers: ReadonlyArray<Provider>
+  readonly mic: string
+  readonly switchingTo: { readonly name: string; readonly label: string } | null
+  readonly switchError: string
+}
 interface Model {
-  parseMic(text: string): string
+  normalizeServerUrl(url: string): string
   micChoices(nodes: ReadonlyArray<Node>): ReadonlyArray<Choice>
   selection(mic: string, choices: ReadonlyArray<Choice>, defaultDevice: string): object
-  useMicCommand(stt: string, device: string): ReadonlyArray<string>
-  parseProviders(text: string): ReadonlyArray<Provider>
+  parseSettings(text: string): Settings | null
   currentProvider(providers: ReadonlyArray<Provider>): Provider | null
-  useProviderCommand(stt: string, name: string): ReadonlyArray<string>
 }
 
 const context = {}
 createContext(context)
 runInContext(readFileSync(join(import.meta.dir, "..", "plugin", "Model.js"), "utf8"), context)
-const model: Model = runInContext("({ parseMic, micChoices, selection, useMicCommand, parseProviders, currentProvider, useProviderCommand })", context)
+const model: Model = runInContext("({ normalizeServerUrl, micChoices, selection, parseSettings, currentProvider })", context)
 
 const WEBCAM = "alsa_input.usb-046d_C922_Pro_Stream_Webcam_AB12-02.analog-stereo"
 const AT2040 = "alsa_input.usb-AT_AT2040USB_202011110001-00.mono-fallback"
@@ -59,13 +64,6 @@ test("the plugged-in mics are the choices, the speaker and streams are not", () 
   ])
 })
 
-test("config.json's mic, none for the default source or a file that is not JSON", () => {
-  expect(model.parseMic(JSON.stringify({ provider: "openrouter", mic: AT2040 }))).toBe(AT2040)
-  expect(model.parseMic(JSON.stringify({ provider: "openrouter" }))).toBe("")
-  expect(model.parseMic("")).toBe("")
-  expect(model.parseMic('{"mic": ')).toBe("")
-})
-
 test("the selection is the configured mic, the default source without one, and flagged when unplugged", () => {
   expect(plain(model.selection(AT2040, choices, WEBCAM))).toEqual({
     device: AT2040,
@@ -84,21 +82,41 @@ test("the selection is the configured mic, the default source without one, and f
   })
 })
 
-test("picking a mic sets it with stt config, and the default source unsets it", () => {
-  expect([...model.useMicCommand("stt", AT2040)]).toEqual(["stt", "config", "set", "mic", AT2040])
-  expect([...model.useMicCommand("stt", "")]).toEqual(["stt", "config", "unset", "mic"])
-})
-
-test("the providers from stt provider ls --json, the current one, and the command that switches", () => {
-  const providers = model.parseProviders(
-    JSON.stringify([
+test("parseSettings decodes stt-server's /v1/settings response and rejects invalid payloads", () => {
+  const parsed = model.parseSettings(
+    JSON.stringify({
+      provider: "openrouter",
+      providers: [
+        { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
+        { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
+      ],
+      mic: AT2040,
+      switchingTo: { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)" },
+      switchError: null,
+    })
+  )
+  expect(plain(parsed)).toEqual({
+    provider: "openrouter",
+    providers: [
       { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
       { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
-    ])
-  )
-  expect(plain(model.currentProvider(providers))).toEqual({ name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true })
-  expect(model.parseProviders("")).toEqual([])
-  expect(model.parseProviders("{}")).toEqual([])
+    ],
+    mic: AT2040,
+    switchingTo: { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)" },
+    switchError: "",
+  })
+  expect(plain(model.currentProvider(parsed?.providers ?? []))).toEqual({
+    name: "openrouter",
+    label: "OpenRouter (MAI-Transcribe 2)",
+    current: true,
+  })
+  expect(model.parseSettings("")).toBeNull()
+  expect(model.parseSettings("{}")).toBeNull()
   expect(model.currentProvider([])).toBeNull()
-  expect([...model.useProviderCommand("stt", "qwen3-asr-1.7b")]).toEqual(["stt", "provider", "set", "qwen3-asr-1.7b"])
+})
+
+test("normalizeServerUrl trims trailing slashes and defaults to 127.0.0.1:4318", () => {
+  expect(model.normalizeServerUrl("")).toBe("http://127.0.0.1:4318")
+  expect(model.normalizeServerUrl("http://127.0.0.1:4318///")).toBe("http://127.0.0.1:4318")
+  expect(model.normalizeServerUrl(" http://127.0.0.1:9999/ ")).toBe("http://127.0.0.1:9999")
 })

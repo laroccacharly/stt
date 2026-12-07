@@ -196,3 +196,74 @@ test("an adopted model is owned by the adopting server", async () => {
     model.kill()
   }
 })
+
+test("settings HTTP API lists and switches provider and mic, stops old local models, and rejects cross-origin/non-loopback requests", async () => {
+  using sandbox = new Sandbox()
+  const url = await sandbox.startServer()
+
+  const initial = await fetch(`${url}/v1/settings`)
+  expect(initial.status).toBe(200)
+  expect(await initial.json()).toMatchObject({
+    provider: "phonon-2.5-en",
+    mic: "",
+    switchingTo: null,
+    switchError: null,
+  })
+
+  // Switching the mic persists to config.json and can be cleared back to default.
+  const setMic = await fetch(`${url}/v1/settings/mic`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mic: "alsa_input.usb-AT2040" }),
+  })
+  expect(setMic.status).toBe(200)
+  expect(await setMic.json()).toMatchObject({ mic: "alsa_input.usb-AT2040" })
+  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toMatchObject({ mic: "alsa_input.usb-AT2040" })
+
+  const clearMic = await fetch(`${url}/v1/settings/mic`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mic: "" }),
+  })
+  expect(clearMic.status).toBe(200)
+  expect(await clearMic.json()).toMatchObject({ mic: "" })
+  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({})
+
+  // Switching the provider prepares a local model, persists config.json, and stops previously running local models.
+  const setQwen = await fetch(`${url}/v1/settings/provider`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "qwen3-asr-1.7b" }),
+  })
+  expect(setQwen.status).toBe(200)
+  expect(await setQwen.json()).toMatchObject({ provider: "qwen3-asr-1.7b", switchingTo: null, switchError: null })
+  expect(sandbox.read("uv")).toContain("qwen.py --prepare")
+
+  // The CLI uses the running server for `stt provider ls` and `stt provider set`.
+  const cliSet = await sandbox.stt("provider", "set", "openrouter")
+  expect(cliSet.code).toBe(0)
+  expect(cliSet.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
+  const afterCli = await (await fetch(`${url}/v1/settings`)).json()
+  expect(afterCli).toMatchObject({ provider: "openrouter" })
+
+  // Invalid provider returns 400.
+  const invalid = await fetch(`${url}/v1/settings/provider`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "not-a-provider" }),
+  })
+  expect(invalid.status).toBe(400)
+
+  // Cross-origin and non-loopback Host requests are rejected with 403.
+  const crossOrigin = await fetch(`${url}/v1/settings/mic`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", origin: "https://evil.example" },
+    body: JSON.stringify({ mic: "bad" }),
+  })
+  expect(crossOrigin.status).toBe(403)
+
+  const rebind = await fetch(`${url}/v1/settings`, {
+    headers: { host: "evil.example:4318" },
+  })
+  expect(rebind.status).toBe(403)
+})

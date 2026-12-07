@@ -1,23 +1,19 @@
 import QtQuick
-import Quickshell
-import Quickshell.Io
 import Quickshell.Services.Pipewire
 import "Model.js" as Model
 
-// Reads the mic from stt's config.json and the providers from `stt provider ls --json`, follows the PipeWire sources,
-// and switches the mic with `stt config` and the provider with `stt provider set`.
+// Talks to stt-server's HTTP API (`/v1/settings`) with XMLHttpRequest, and follows PipeWire sources for the mic list.
+// Spawns no CLI processes and polls nothing while reachable and idle.
 Item {
   id: root
 
   property var settings: ({})
 
-  readonly property string configPath: {
-    var base = Quickshell.env("XDG_CONFIG_HOME")
-    return (base ? base : Quickshell.env("HOME") + "/.config") + "/stt/config.json"
-  }
-  readonly property string sttCommand: settings && settings.command ? String(settings.command) : "stt"
+  readonly property string serverUrl: Model.normalizeServerUrl(settings && settings.serverUrl ? String(settings.serverUrl) : "")
+  readonly property string notRunning: "stt-server is not running. Start it with: stt service install"
 
-  // The configured node name, "" for the default source.
+  property bool reachable: false
+  // The configured PipeWire node name, "" for the default source.
   property string mic: ""
   readonly property var choices: Model.micChoices(Pipewire.nodes ? Pipewire.nodes.values : [])
   readonly property string defaultDevice: Pipewire.defaultAudioSource ? String(Pipewire.defaultAudioSource.name) : ""
@@ -25,86 +21,108 @@ Item {
 
   property var providers: []
   readonly property var provider: Model.currentProvider(providers)
+  property var switchingTo: null
+  property string switchError: ""
 
-  // What the running switch says it does, "" when none runs.
+  // Status for an in-flight mutation from this panel.
   property string actionStatus: ""
   property string lastError: ""
-  readonly property bool busy: actionProcess.running
+  property bool requestInFlight: false
+  readonly property bool busy: requestInFlight || switchingTo !== null
 
-  property string _configText: ""
+  readonly property string statusText: {
+    if (!reachable) return notRunning
+    if (lastError !== "") return lastError
+    if (switchError !== "") return switchError
+    if (switchingTo !== null) return "Switching to " + switchingTo.label + "…"
+    return actionStatus
+  }
+  readonly property bool statusIsError: !reachable || lastError !== "" || switchError !== ""
+
+  function applySettings(snapshot) {
+    if (!snapshot) return
+    mic = snapshot.mic
+    providers = snapshot.providers
+    switchingTo = snapshot.switchingTo
+    switchError = snapshot.switchError
+  }
+
+  function request(method, path, body, onDone, onError) {
+    var xhr = new XMLHttpRequest()
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== XMLHttpRequest.DONE) return
+      if (xhr.status === 0) {
+        root.reachable = false
+        if (onError) onError(root.notRunning)
+        return
+      }
+      root.reachable = true
+      if (xhr.status >= 200 && xhr.status < 300) {
+        var snapshot = Model.parseSettings(xhr.responseText)
+        if (snapshot) root.applySettings(snapshot)
+        if (onDone) onDone(snapshot)
+      } else {
+        var message = method + " " + path + ": HTTP " + xhr.status
+        try {
+          var parsed = JSON.parse(xhr.responseText)
+          if (parsed && typeof parsed.message === "string" && parsed.message !== "") message = parsed.message
+        } catch (e) {}
+        if (onError) onError(message)
+      }
+    }
+    xhr.open(method, root.serverUrl + path)
+    if (body !== null) xhr.setRequestHeader("Content-Type", "application/json")
+    xhr.send(body === null ? "" : JSON.stringify(body))
+  }
 
   function refresh() {
-    configFile.reload()
+    request("GET", "/v1/settings", null, function () {
+      root.lastError = ""
+    }, function (err) {
+      if (root.reachable) root.lastError = err
+    })
   }
 
-  function readConfig(text) {
-    mic = Model.parseMic(text)
-    // The provider is in the same file: list them again only when it changed. A change seen while a listing runs is
-    // left for the next read, since that listing may predate it.
-    if (text === _configText && providers.length > 0) return
-    if (providerList.running) return
-    _configText = text
-    providerList.running = true
-  }
-
-  // Makes stt record from `device`, or from the default source when it is "".
   function useMic(device) {
-    if (device === mic) return
-    runAction(Model.useMicCommand(sttCommand, device), "Switching the mic…")
+    if (!reachable || requestInFlight || device === mic) return
+    lastError = ""
+    actionStatus = "Switching the mic…"
+    requestInFlight = true
+    request("PUT", "/v1/settings/mic", { mic: device }, function () {
+      root.requestInFlight = false
+      root.actionStatus = ""
+    }, function (err) {
+      root.requestInFlight = false
+      root.actionStatus = ""
+      root.lastError = err
+    })
   }
 
   function useProvider(choice) {
+    if (!reachable || busy) return
     if (provider !== null && choice.name === provider.name) return
-    runAction(Model.useProviderCommand(sttCommand, choice.name), "Switching to " + choice.label + "…")
-  }
-
-  function runAction(command, label) {
-    if (actionProcess.running) return
     lastError = ""
-    actionStatus = label
-    actionProcess.command = command
-    actionProcess.running = true
-  }
-
-  // stt saves by renaming over the file, which a file watch can lose: poll as well.
-  Timer {
-    interval: 3000
-    repeat: true
-    running: true
-    onTriggered: root.refresh()
-  }
-
-  FileView {
-    id: configFile
-    path: root.configPath
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.readConfig(text())
-    onLoadFailed: root.readConfig("")
-  }
-
-  Process {
-    id: providerList
-    command: [root.sttCommand, "provider", "ls", "--json"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.providers = Model.parseProviders(text)
-    }
-  }
-
-  Process {
-    id: actionProcess
-    command: []
-    stdout: StdioCollector { id: actionStdout; waitForEnd: true }
-    stderr: StdioCollector { id: actionStderr; waitForEnd: true }
-    onExited: function(exitCode) {
-      if (exitCode !== 0) {
-        var err = String(actionStderr.text || actionStdout.text || "stt failed").trim()
-        root.lastError = err.split("\n").slice(-3).join(" ")
-      }
+    switchError = ""
+    actionStatus = "Switching to " + choice.label + "…"
+    requestInFlight = true
+    request("PUT", "/v1/settings/provider", { provider: choice.name }, function () {
+      root.requestInFlight = false
       root.actionStatus = ""
+    }, function (err) {
+      root.requestInFlight = false
+      root.actionStatus = ""
+      root.lastError = err
       root.refresh()
-    }
+    })
+  }
+
+  Component.onCompleted: refresh()
+
+  // Only runs while waiting for stt-server to come up or while a model download/switch is in flight.
+  Timer {
+    interval: root.switchingTo !== null ? 1000 : 5000
+    repeat: true
+    running: !root.reachable || root.switchingTo !== null
+    onTriggered: root.refresh()
   }
 }

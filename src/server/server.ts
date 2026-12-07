@@ -3,14 +3,24 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Cause, Effect, Option, Schema } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import type { ProviderName } from "../provider/provider.ts"
 import type { DictationState } from "../session/dictation.ts"
+import { SetMicRequest, SetProviderRequest, type SettingsSnapshot } from "./settings.ts"
 
 // Long videos go through here, so the body is streamed to disk instead of held in memory.
 const MAX_BYTES = 512 * 1024 * 1024
+const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/iu
 
-// Every pipeline error carries a message for the caller.
+// Every pipeline error carries a message for the caller and an optional HTTP status (default 502).
 export interface ApiFailure {
   readonly message: string
+  readonly status?: number
+}
+
+export interface SettingsApi {
+  readonly get: Effect.Effect<SettingsSnapshot, ApiFailure>
+  readonly setProvider: (provider: ProviderName) => Effect.Effect<SettingsSnapshot, ApiFailure>
+  readonly setMic: (mic: string) => Effect.Effect<SettingsSnapshot, ApiFailure>
 }
 
 export interface Transcript {
@@ -39,7 +49,7 @@ const ToggleRequest = Schema.Struct({ display: Schema.optional(Schema.String) })
 
 const json = (body: object, status = 200) => HttpServerResponse.fromWeb(Response.json(body, { status }))
 
-const failed = (failure: ApiFailure) => json({ message: failure.message }, 502)
+const failed = (failure: ApiFailure) => json({ message: failure.message }, failure.status ?? 502)
 
 // Expected failures keep their message; a defect gets a generic one.
 const answered = (effect: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiFailure>) =>
@@ -79,13 +89,17 @@ const transcribeRoute = (api: TranscriptionApi) =>
     )
   })
 
-// A browser sends Origin with every cross-origin POST, and a simple one skips the CORS preflight; stt toggle never sends it.
-// Refusing it keeps a web page from turning the microphone on.
-const fromCli =
+// A browser sends Origin with every cross-origin mutation, and DNS rebinding sends a non-loopback Host;
+// neither the CLI nor Qt's XMLHttpRequest sends Origin, and both send a loopback Host.
+const localOnly =
   (handler: (request: HttpServerRequest.HttpServerRequest) => Effect.Effect<HttpServerResponse.HttpServerResponse>) =>
   (request: HttpServerRequest.HttpServerRequest) => {
     if (request.headers["origin"] !== undefined) {
       return Effect.succeed(json({ message: "Cross-origin requests are not allowed" }, 403))
+    }
+    const host = request.headers["host"]
+    if (host !== undefined && !LOOPBACK_HOST.test(host)) {
+      return Effect.succeed(json({ message: "Non-loopback Host header is not allowed" }, 403))
     }
     return handler(request)
   }
@@ -95,12 +109,12 @@ const dictationRoutes = (dictation: DictationApi) => [
   HttpRouter.route(
     "POST",
     "/v1/dictation/cancel",
-    fromCli(() => dictation.cancel.pipe(Effect.map((state) => json({ state }))))
+    localOnly(() => dictation.cancel.pipe(Effect.map((state) => json({ state }))))
   ),
   HttpRouter.route(
     "POST",
     "/v1/dictation/toggle",
-    fromCli((request) =>
+    localOnly((request) =>
       request.json.pipe(
         Effect.orElseSucceed(() => ({})),
         Effect.flatMap(Schema.decodeUnknownEffect(ToggleRequest)),
@@ -112,8 +126,43 @@ const dictationRoutes = (dictation: DictationApi) => [
   ),
 ]
 
-const routes = (api: TranscriptionApi, dictation: Option.Option<DictationApi>) => [
+const settingsRoutes = (settings: SettingsApi) => [
+  HttpRouter.route(
+    "GET",
+    "/v1/settings",
+    localOnly(() => answered(settings.get.pipe(Effect.map((snapshot) => json(snapshot)))))
+  ),
+  HttpRouter.route(
+    "PUT",
+    "/v1/settings/provider",
+    localOnly((request) =>
+      request.json.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SetProviderRequest)),
+        Effect.matchEffect({
+          onFailure: () => Effect.succeed(json({ message: 'Expected {"provider": string}' }, 400)),
+          onSuccess: ({ provider }) => answered(settings.setProvider(provider).pipe(Effect.map((snapshot) => json(snapshot)))),
+        })
+      )
+    )
+  ),
+  HttpRouter.route(
+    "PUT",
+    "/v1/settings/mic",
+    localOnly((request) =>
+      request.json.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SetMicRequest)),
+        Effect.matchEffect({
+          onFailure: () => Effect.succeed(json({ message: 'Expected {"mic": string}' }, 400)),
+          onSuccess: ({ mic }) => answered(settings.setMic(mic).pipe(Effect.map((snapshot) => json(snapshot)))),
+        })
+      )
+    )
+  ),
+]
+
+const routes = (api: TranscriptionApi, dictation: Option.Option<DictationApi>, settings: Option.Option<SettingsApi>) => [
   ...Option.match(dictation, { onNone: () => [], onSome: dictationRoutes }),
+  ...Option.match(settings, { onNone: () => [], onSome: settingsRoutes }),
   HttpRouter.route("GET", "/health", Effect.succeed(json({ ok: true }))),
   HttpRouter.route("POST", "/v1/prepare", answered(api.prepare.pipe(Effect.as(json({}))))),
   transcribeRoute(api),
@@ -121,8 +170,13 @@ const routes = (api: TranscriptionApi, dictation: Option.Option<DictationApi>) =
 ]
 
 // The transcription API on 127.0.0.1; `stop` closes the listener and the router's runtime.
-export const startServer = (api: TranscriptionApi, port = 4318, dictation: Option.Option<DictationApi> = Option.none()) => {
-  const http = HttpRouter.toWebHandler(HttpRouter.addAll(routes(api, dictation)), { disableLogger: true })
+export const startServer = (
+  api: TranscriptionApi,
+  port = 4318,
+  dictation: Option.Option<DictationApi> = Option.none(),
+  settings: Option.Option<SettingsApi> = Option.none()
+) => {
+  const http = HttpRouter.toWebHandler(HttpRouter.addAll(routes(api, dictation, settings)), { disableLogger: true })
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,

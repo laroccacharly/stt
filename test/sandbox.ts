@@ -54,6 +54,8 @@ export class Sandbox {
       STT_NOTIFIED: join(this.dir, "notified"),
       STT_SYSTEMCTL: join(this.dir, "systemctl"),
       STT_UV: join(this.dir, "uv"),
+      // Isolate CLI calls from any real stt-server listening on 4318 until startServer() binds a sandbox port.
+      STT_SERVER_URL: "http://127.0.0.1:9",
       OPENROUTER_API_KEY: KEY,
       ...extraEnv,
     }
