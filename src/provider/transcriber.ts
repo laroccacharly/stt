@@ -20,66 +20,82 @@ export interface Transcriber {
   readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, TranscribeError>
 }
 
-export const transcriberFor = (provider: ProviderName): Effect.Effect<Transcriber, never, TranscribeServices> =>
-  Effect.gen(function* () {
-    switch (provider) {
-      case "openrouter": {
-        const openRouter = yield* OpenRouter
-        return { prepare: openRouter.checkKey, transcribe: openRouter.transcribe }
-      }
-      case "fluid-speech-pro": {
-        const fluid = yield* FluidSpeech
-        return { prepare: fluid.ensureRunning, transcribe: fluid.transcribe }
-      }
-      case "cohere-transcribe-2.0": {
-        const cohere = yield* Cohere
-        return { prepare: cohere.ensureRunning, transcribe: cohere.transcribe }
-      }
-      case "cohere-transcribe-2.0-nano": {
-        const cohereNano = yield* CohereNano
-        return { prepare: cohereNano.ensureRunning, transcribe: cohereNano.transcribe }
-      }
-      case "qwen3-asr-1.7b": {
-        const qwen = yield* Qwen
-        return { prepare: qwen.ensureRunning, transcribe: qwen.transcribe }
-      }
-      case "phonon-2.5-en": {
-        const phonon = yield* Phonon
-        return { prepare: phonon.ensureRunning, transcribe: phonon.transcribe }
-      }
+export const transcriberFor = Effect.fn("transcriber.for")(function* (provider: ProviderName): Effect.fn.Return<Transcriber, never, TranscribeServices> {
+  switch (provider) {
+    case "openrouter": {
+      const openRouter = yield* OpenRouter
+      return { prepare: openRouter.checkKey, transcribe: openRouter.transcribe }
     }
-  })
+    case "fluid-speech-pro": {
+      const fluid = yield* FluidSpeech
+      return { prepare: fluid.ensureRunning, transcribe: fluid.transcribe }
+    }
+    case "cohere-transcribe-2.0": {
+      const cohere = yield* Cohere
+      return { prepare: cohere.ensureRunning, transcribe: cohere.transcribe }
+    }
+    case "cohere-transcribe-2.0-nano": {
+      const cohereNano = yield* CohereNano
+      return { prepare: cohereNano.ensureRunning, transcribe: cohereNano.transcribe }
+    }
+    case "qwen3-asr-1.7b": {
+      const qwen = yield* Qwen
+      return { prepare: qwen.ensureRunning, transcribe: qwen.transcribe }
+    }
+    case "phonon-2.5-en": {
+      const phonon = yield* Phonon
+      return { prepare: phonon.ensureRunning, transcribe: phonon.transcribe }
+    }
+  }
+})
 
 // Downloads a local provider's model and dependencies upfront, when selected by `stt provider set`.
-export const prepareLocalProvider = (provider: ProviderName): Effect.Effect<void, LocalTranscribeError, LocalProviderServices> =>
-  Effect.gen(function* () {
-    switch (provider) {
-      case "phonon-2.5-en":
-        yield* (yield* Phonon).prepare
-        return
-      case "fluid-speech-pro":
-        yield* (yield* FluidSpeech).prepare
-        return
-      case "cohere-transcribe-2.0":
-        yield* (yield* Cohere).prepare
-        return
-      case "cohere-transcribe-2.0-nano":
-        yield* (yield* CohereNano).prepare
-        return
-      case "qwen3-asr-1.7b":
-        yield* (yield* Qwen).prepare
-        return
-      case "openrouter":
-        return
+export const prepareLocalProvider = Effect.fn("transcriber.prepareLocal")(function* (
+  provider: ProviderName
+): Effect.fn.Return<void, LocalTranscribeError, LocalProviderServices> {
+  switch (provider) {
+    case "phonon-2.5-en": {
+      const phonon = yield* Phonon
+      yield* phonon.prepare
+      return
     }
-  })
+    case "fluid-speech-pro": {
+      const fluid = yield* FluidSpeech
+      yield* fluid.prepare
+      return
+    }
+    case "cohere-transcribe-2.0": {
+      const cohere = yield* Cohere
+      yield* cohere.prepare
+      return
+    }
+    case "cohere-transcribe-2.0-nano": {
+      const cohereNano = yield* CohereNano
+      yield* cohereNano.prepare
+      return
+    }
+    case "qwen3-asr-1.7b": {
+      const qwen = yield* Qwen
+      yield* qwen.prepare
+      return
+    }
+    case "openrouter":
+      return
+  }
+})
 
 // Stops every local model other than `active`, releasing its CPU RAM or GPU VRAM.
-export const stopOtherLocalProviders = (active: ProviderName): Effect.Effect<void, LocalTranscribeError, LocalProviderServices> =>
-  Effect.gen(function* () {
-    if (active !== "phonon-2.5-en") yield* (yield* Phonon).stop
-    if (active !== "fluid-speech-pro") yield* (yield* FluidSpeech).stop
-    if (active !== "cohere-transcribe-2.0") yield* (yield* Cohere).stop
-    if (active !== "cohere-transcribe-2.0-nano") yield* (yield* CohereNano).stop
-    if (active !== "qwen3-asr-1.7b") yield* (yield* Qwen).stop
-  })
+export const stopOtherLocalProviders = Effect.fn("transcriber.stopOtherLocal")(function* (
+  active: ProviderName
+): Effect.fn.Return<void, LocalTranscribeError, LocalProviderServices> {
+  const phonon = yield* Phonon
+  const fluid = yield* FluidSpeech
+  const cohere = yield* Cohere
+  const cohereNano = yield* CohereNano
+  const qwen = yield* Qwen
+  if (active !== "phonon-2.5-en") yield* phonon.stop
+  if (active !== "fluid-speech-pro") yield* fluid.stop
+  if (active !== "cohere-transcribe-2.0") yield* cohere.stop
+  if (active !== "cohere-transcribe-2.0-nano") yield* cohereNano.stop
+  if (active !== "qwen3-asr-1.7b") yield* qwen.stop
+})

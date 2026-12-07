@@ -3,6 +3,7 @@ import { Layer, Logger } from "effect"
 import * as Credentials from "effect-lib/credentials"
 import * as FileLogger from "effect-lib/logger"
 import { pluginCommand } from "effect-lib/omarchy-plugin"
+import * as Portless from "effect-lib/portless"
 import { Command } from "effect/cli"
 import { SttClient } from "../../client/index.ts"
 import packageJson from "../../package.json" with { type: "json" }
@@ -24,7 +25,6 @@ import { installCommand, uninstallCommand } from "./commands/hyprland.ts"
 import { phononCommand } from "./commands/phonon.ts"
 import { providerCommand } from "./commands/provider.ts"
 import { serverCommand, serviceCommand } from "./commands/server.ts"
-import { serverUrl } from "./toggle.ts"
 
 const secrets = Credentials.make([ApiKey])
 
@@ -49,7 +49,8 @@ const stt = Command.make("stt", {}, () => toggleDictation).pipe(
 
 // Logs go to stderr, so `stt transcribe` prints the transcript alone and the server's journal has both.
 const AppLive = Layer.mergeAll(
-  SttClient.layer(serverUrl()),
+  SttClient.layerDiscovered(),
+  Portless.registryLayer(),
   Ffmpeg.layer,
   Microphone.layer,
   Notifier.layer,

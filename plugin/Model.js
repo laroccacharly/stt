@@ -1,13 +1,10 @@
 // Pure helpers for the stt widget: parse stt-server's `/v1/settings` response and list PipeWire sources.
 // No QML here, so the tests load it in a plain JS context.
 
-var DEFAULT_SERVER_URL = "http://127.0.0.1:4318"
-
 function normalizeServerUrl(url) {
-  var trimmed = String(url || "")
+  return String(url || "")
     .trim()
     .replace(/\/+$/, "")
-  return trimmed !== "" ? trimmed : DEFAULT_SERVER_URL
 }
 
 // The audio sources plugged in, from Quickshell's PipeWire nodes: [{device, name, short}], name being the description

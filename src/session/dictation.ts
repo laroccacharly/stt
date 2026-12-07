@@ -1,4 +1,4 @@
-import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, type FileSystem, Option, Schema, Scope, Stream } from "effect"
 import { Overlay, layer as overlayLayer } from "overlay"
 import { Microphone } from "../audio/microphone.ts"
 import { concatenate, level } from "../audio/pcm.ts"
@@ -54,12 +54,13 @@ const insert = Effect.fnUntraced(function* (text: string, display: Option.Option
 })
 
 // One dictation: record until `stop`, transcribe, paste into the window on `display`, save to the history. Errors are notified.
-export const dictate = <E extends { readonly message: string }, R>(
+export const dictate = Effect.fn("dictation.dictate")(function* <E extends { readonly message: string }, R>(
   stop: Effect.Effect<void>,
   display: Option.Option<string>,
   transcriber: DictationTranscriber<E, R>
-) =>
-  Effect.gen(function* () {
+): Effect.fn.Return<void, never, R | Microphone | Notifier | Paster | History | FileSystem.FileSystem> {
+  const overlay = overlayLayer(Option.match(display, { onNone: () => ({}), onSome: (name) => ({ display: name }) }))
+  yield* Effect.gen(function* () {
     // Alongside the recording, so the model loads while you speak; a missing key interrupts the recording at once.
     const [, pcm] = yield* Effect.all([transcriber.prepare, recordUntil(stop)], { concurrency: 2 })
     const started = yield* Clock.currentTimeMillis
@@ -72,12 +73,8 @@ export const dictate = <E extends { readonly message: string }, R>(
     yield* history
       .save({ provider: result.provider, model: result.model, pcm, transcript: result.text, transcriptionMs })
       .pipe(Effect.catch((error) => notifier.notify("STT history failed", error.message, 4000)))
-  }).pipe(
-    notifyingErrors,
-    Effect.scoped,
-    Effect.provide(overlayLayer(Option.match(display, { onNone: () => ({}), onSome: (name) => ({ display: name }) }))),
-    Effect.ignore
-  )
+  }).pipe(notifyingErrors, Effect.scoped, Effect.provide(overlay), Effect.ignore)
+})
 
 // The one dictation End controls, run in the background of `scope` so it outlives the request that started it.
 export const makeDictations = Effect.fnUntraced(function* <R>(

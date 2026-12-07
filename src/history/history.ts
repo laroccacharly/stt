@@ -81,7 +81,7 @@ export class History extends Context.Service<
         })
       )
 
-      const save: (dictation: Dictation) => Effect.Effect<void, HistoryError | FfmpegError> = Effect.fn("History.save")(function* (dictation: Dictation) {
+      const save = Effect.fn("History.save")(function* (dictation: Dictation): Effect.fn.Return<void, HistoryError | FfmpegError> {
         const audio = yield* ffmpeg.encodeFlac(dictation.pcm)
         const opened = yield* database
         yield* Effect.try({
@@ -99,7 +99,7 @@ export class History extends Context.Service<
         })
       })
 
-      const recent: (limit: number) => Effect.Effect<ReadonlyArray<Entry>, HistoryError> = Effect.fn("History.recent")(function* (limit: number) {
+      const recent = Effect.fn("History.recent")(function* (limit: number): Effect.fn.Return<ReadonlyArray<Entry>, HistoryError> {
         const opened = yield* database
         const rows = yield* Effect.try({
           try: () =>

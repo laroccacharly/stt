@@ -79,7 +79,6 @@ Panel {
 
   Service {
     id: stt
-    settings: root.settings
   }
 
   IpcHandler {

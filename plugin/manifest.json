@@ -14,18 +14,6 @@
     "description": "Shows and switches stt's transcription provider and microphone via stt-server.",
     "category": "Audio",
     "allowMultiple": false,
-    "defaultSection": "right",
-    "defaults": {
-      "serverUrl": "http://127.0.0.1:4318"
-    },
-    "schema": [
-      {
-        "key": "serverUrl",
-        "type": "string",
-        "label": "stt-server URL",
-        "defaultValue": "http://127.0.0.1:4318",
-        "description": "Base URL of stt-server (default http://127.0.0.1:4318)."
-      }
-    ]
+    "defaultSection": "right"
   }
 }

@@ -1,8 +1,33 @@
 // What End runs: asks stt-server to start or stop the dictation. It imports nothing heavy, so the key press costs one request.
 import { spawn } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { NOTIFICATION_ID } from "../desktop/notification-id.ts"
 
-export const serverUrl = (): string => process.env["STT_SERVER_URL"] ?? "http://127.0.0.1:4318"
+const nonEmpty = (value: string): string | null => {
+  if (value === "") {
+    return null
+  }
+  return value
+}
+
+const fromEnv = (name: string): string | null => nonEmpty(process.env[name] ?? "")
+
+// What stt-server wrote to $XDG_RUNTIME_DIR/stt.url when it started; read directly, since End must not wait for SQLite or Effect.
+const readUrlFile = (): string | null => {
+  const runtimeDir = fromEnv("XDG_RUNTIME_DIR")
+  if (runtimeDir === null) {
+    return null
+  }
+  try {
+    return nonEmpty(readFileSync(join(runtimeDir, "stt.url"), "utf8").trim())
+  } catch {
+    return null
+  }
+}
+
+// STT_SERVER_URL wins, like in the client.
+const serverUrl = (): string | null => fromEnv("STT_SERVER_URL") ?? readUrlFile()
 
 // Notifies and prints a failure: End has no terminal. Resolves once notify-send is done, so the notification is not lost.
 const failed = (message: string): Promise<number> => {
@@ -30,14 +55,18 @@ const requestBody = (): string => {
 
 // The exit code: 0 once the server has started or stopped the dictation.
 export const toggle = async (): Promise<number> => {
+  const url = serverUrl()
+  if (url === null) {
+    return failed("stt-server is not running; start it with `stt service install`")
+  }
   // The server pastes into, and draws the overlay on, the session that pressed End.
-  const response = await fetch(new URL("/v1/dictation/toggle", serverUrl()), {
+  const response = await fetch(new URL("/v1/dictation/toggle", url), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: requestBody(),
   }).catch(() => null)
   if (response === null) {
-    return failed(`stt-server is not reachable at ${serverUrl()}; start it with \`stt service install\``)
+    return failed(`stt-server is not reachable at ${url}; start it with \`stt service install\``)
   }
   if (!response.ok) {
     return failed(await reply(response))

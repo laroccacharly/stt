@@ -124,12 +124,12 @@ test.concurrent("stt transcribe sends the file's real MIME type", async () => {
 })
 
 test.concurrent("toggle without the server notifies how to start it", async () => {
-  using sandbox = new Sandbox({ STT_SERVER_URL: "http://127.0.0.1:9" })
+  using sandbox = new Sandbox()
 
   const toggled = await sandbox.stt("toggle")
 
   expect(toggled.code).toBe(1)
-  expect(sandbox.read("notified")).toBe("STT error: stt-server is not reachable at http://127.0.0.1:9; start it with `stt service install`\n")
+  expect(sandbox.read("notified")).toBe("STT error: stt-server is not running; start it with `stt service install`\n")
 })
 
 test.concurrent("End while transcribing does nothing, and the next press starts a new dictation", async () => {
@@ -157,7 +157,7 @@ test.concurrent("cancel drops the recording without transcribing, pasting or sav
 
   expect((await sandbox.stt("toggle")).code).toBe(0)
   await Bun.sleep(300)
-  const cancelled = await fetch(new URL("/v1/dictation/cancel", sandbox.env["STT_SERVER_URL"]), { method: "POST" })
+  const cancelled = await fetch(new URL("/v1/dictation/cancel", sandbox.serverUrl), { method: "POST" })
 
   expect(await cancelled.json()).toEqual({ state: "idle" })
   expect(server.requests).toHaveLength(0)
@@ -171,7 +171,7 @@ test.concurrent("a web page cannot toggle or cancel the dictation", async () => 
   const { sandbox } = fixture
 
   for (const path of ["/v1/dictation/toggle", "/v1/dictation/cancel"]) {
-    const response = await fetch(new URL(path, sandbox.env["STT_SERVER_URL"]), {
+    const response = await fetch(new URL(path, sandbox.serverUrl), {
       method: "POST",
       headers: { origin: "https://evil.example", "content-type": "text/plain" },
       body: "{}",

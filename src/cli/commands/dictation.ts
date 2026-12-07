@@ -27,7 +27,8 @@ export const transcribeCommand = Command.make("transcribe", { file: Argument.Pat
       try: () => audio.arrayBuffer(),
       catch: (error) => new ReadFileError({ message: `could not read ${file}: ${String(error)}` }),
     })
-    const text = yield* (yield* SttClient).transcribe({ data, contentType: audio.type || "application/octet-stream" })
+    const client = yield* SttClient
+    const text = yield* client.transcribe({ data, contentType: audio.type || "application/octet-stream" })
     yield* Console.log(text)
   })
 ).pipe(Command.withDescription("Print the transcript of an audio or video file, using the current provider"))

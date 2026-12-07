@@ -1,5 +1,6 @@
-import { Console, Effect, Option, Semaphore } from "effect"
+import { Console, Effect, Option, Schema, Semaphore } from "effect"
 import { CredentialsError } from "effect-lib/credentials"
+import * as Portless from "effect-lib/portless"
 import * as Systemd from "effect-lib/systemd"
 import { Command, Flag } from "effect/cli"
 import { currentMic, currentProvider, saveMic, saveProvider } from "../../config/config.ts"
@@ -15,7 +16,7 @@ import { transcribeFile, transcribePcm } from "../../session/transcribe-file.ts"
 const withLoginHint = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | CredentialsError, R> =>
   Effect.catchIf(
     effect,
-    (error): error is E & CredentialsError => error instanceof CredentialsError && error.reason === "missing",
+    (error): error is E & CredentialsError => Schema.is(CredentialsError)(error) && error.reason === "missing",
     (error) =>
       Effect.fail(
         new CredentialsError({
@@ -26,7 +27,7 @@ const withLoginHint = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A
       )
   )
 
-export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe(Flag.withDefault(4318)) }, ({ port }) =>
+export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe(Flag.withDefault(0)) }, ({ port }) =>
   Effect.gen(function* () {
     const context = yield* Effect.context<Effect.Services<ReturnType<typeof transcribeFile>>>()
     const lock = yield* Semaphore.make(1)
@@ -50,42 +51,41 @@ export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe
     const settings: SettingsApi = {
       get: settingsSnapshot.pipe(Effect.provide(context)),
       setMic: (mic) => saveMic(Option.filter(Option.some(mic), (value) => value !== "")).pipe(Effect.andThen(settingsSnapshot), Effect.provide(context)),
-      setProvider: (provider) =>
-        Effect.gen(function* () {
-          if (switchingTo !== null) {
-            return yield* Effect.fail({ message: `Already switching to ${switchingTo.label}`, status: 409 })
-          }
-          const current = yield* currentProvider
-          if (current === provider) {
-            switchError = null
-            return yield* settingsSnapshot
-          }
-          switchingTo = { name: provider, label: PROVIDERS[provider].label }
+      setProvider: Effect.fn("stt.setProvider")(function* (provider: ProviderName) {
+        if (switchingTo !== null) {
+          return yield* Effect.fail({ message: `Already switching to ${switchingTo.label}`, status: 409 })
+        }
+        const current = yield* currentProvider
+        if (current === provider) {
           switchError = null
-          // Prepare (download dependencies/weights) outside the transcription lock so active dictations aren't blocked.
-          yield* Effect.gen(function* () {
-            yield* prepareLocalProvider(provider)
-            yield* lock.withPermit(
-              Effect.gen(function* () {
-                yield* saveProvider(provider)
-                yield* stopOtherLocalProviders(provider)
-                lastProvider = provider
-              })
-            )
-          }).pipe(
-            Effect.tapError((error) =>
-              Effect.sync(() => {
-                switchError = error.message
-              })
-            ),
-            Effect.ensuring(
-              Effect.sync(() => {
-                switchingTo = null
-              })
-            )
-          )
           return yield* settingsSnapshot
-        }).pipe(Effect.provide(context)),
+        }
+        switchingTo = { name: provider, label: PROVIDERS[provider].label }
+        switchError = null
+        // Prepare (download dependencies/weights) outside the transcription lock so active dictations aren't blocked.
+        yield* Effect.gen(function* () {
+          yield* prepareLocalProvider(provider)
+          yield* lock.withPermit(
+            Effect.gen(function* () {
+              yield* saveProvider(provider)
+              yield* stopOtherLocalProviders(provider)
+              lastProvider = provider
+            })
+          )
+        }).pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              switchError = error.message
+            })
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              switchingTo = null
+            })
+          )
+        )
+        return yield* settingsSnapshot
+      }, Effect.provide(context)),
     }
 
     // One transcription at a time, with the current provider.
@@ -123,8 +123,11 @@ export const serverCommand = Command.make("serve", { port: Flag.Int("port").pipe
       Option.some(dictations),
       Option.some(settings)
     )
+    yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
+    const registry = yield* Portless.Registry
+    yield* registry.register("stt", server.url.href)
     yield* Effect.logInfo(`stt server listening at ${server.url.href}`)
-    return yield* Effect.never.pipe(Effect.ensuring(Effect.promise(() => server.stop())))
+    return yield* Effect.never
   }).pipe(Effect.scoped)
 ).pipe(Command.withDescription("Serve the local transcription API and the End dictation on 127.0.0.1"))
 

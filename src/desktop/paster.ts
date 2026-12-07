@@ -33,10 +33,7 @@ export class Paster extends Context.Service<
         }
       })
 
-      const paste: (text: string, display: Option.Option<string>) => Effect.Effect<void, PasteError> = Effect.fn("Paster.paste")(function* (
-        text: string,
-        display: Option.Option<string>
-      ) {
+      const paste = Effect.fn("Paster.paste")(function* (text: string, display: Option.Option<string>): Effect.fn.Return<void, PasteError> {
         const env = Option.match(display, { onNone: () => ({}), onSome: (name) => ({ env: { WAYLAND_DISPLAY: name }, extendEnv: true }) })
         // wl-copy forks a server that keeps the clipboard, so its output is not piped: reading it would wait for that server.
         // Not detached: a detached child's process group is killed once it exits, and with it that server.

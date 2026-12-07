@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Cause, Effect, Option, Schema } from "effect"
+import { loopbackOnly } from "effect-lib/portless"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import type { ProviderName } from "../provider/provider.ts"
 import type { DictationState } from "../session/dictation.ts"
@@ -9,7 +10,6 @@ import { SetMicRequest, SetProviderRequest, type SettingsSnapshot } from "./sett
 
 // Long videos go through here, so the body is streamed to disk instead of held in memory.
 const MAX_BYTES = 512 * 1024 * 1024
-const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/iu
 
 // Every pipeline error carries a message for the caller and an optional HTTP status (default 502).
 export interface ApiFailure {
@@ -89,32 +89,13 @@ const transcribeRoute = (api: TranscriptionApi) =>
     )
   })
 
-// A browser sends Origin with every cross-origin mutation, and DNS rebinding sends a non-loopback Host;
-// neither the CLI nor Qt's XMLHttpRequest sends Origin, and both send a loopback Host.
-const localOnly =
-  (handler: (request: HttpServerRequest.HttpServerRequest) => Effect.Effect<HttpServerResponse.HttpServerResponse>) =>
-  (request: HttpServerRequest.HttpServerRequest) => {
-    if (request.headers["origin"] !== undefined) {
-      return Effect.succeed(json({ message: "Cross-origin requests are not allowed" }, 403))
-    }
-    const host = request.headers["host"]
-    if (host !== undefined && !LOOPBACK_HOST.test(host)) {
-      return Effect.succeed(json({ message: "Non-loopback Host header is not allowed" }, 403))
-    }
-    return handler(request)
-  }
-
 const dictationRoutes = (dictation: DictationApi) => [
   HttpRouter.route("GET", "/v1/dictation", dictation.state.pipe(Effect.map((state) => json({ state })))),
-  HttpRouter.route(
-    "POST",
-    "/v1/dictation/cancel",
-    localOnly(() => dictation.cancel.pipe(Effect.map((state) => json({ state }))))
-  ),
+  HttpRouter.route("POST", "/v1/dictation/cancel", loopbackOnly(dictation.cancel.pipe(Effect.map((state) => json({ state }))))),
   HttpRouter.route(
     "POST",
     "/v1/dictation/toggle",
-    localOnly((request) =>
+    loopbackOnly((request) =>
       request.json.pipe(
         Effect.orElseSucceed(() => ({})),
         Effect.flatMap(Schema.decodeUnknownEffect(ToggleRequest)),
@@ -127,15 +108,11 @@ const dictationRoutes = (dictation: DictationApi) => [
 ]
 
 const settingsRoutes = (settings: SettingsApi) => [
-  HttpRouter.route(
-    "GET",
-    "/v1/settings",
-    localOnly(() => answered(settings.get.pipe(Effect.map((snapshot) => json(snapshot)))))
-  ),
+  HttpRouter.route("GET", "/v1/settings", loopbackOnly(answered(settings.get.pipe(Effect.map((snapshot) => json(snapshot)))))),
   HttpRouter.route(
     "PUT",
     "/v1/settings/provider",
-    localOnly((request) =>
+    loopbackOnly((request) =>
       request.json.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(SetProviderRequest)),
         Effect.matchEffect({
@@ -148,7 +125,7 @@ const settingsRoutes = (settings: SettingsApi) => [
   HttpRouter.route(
     "PUT",
     "/v1/settings/mic",
-    localOnly((request) =>
+    loopbackOnly((request) =>
       request.json.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(SetMicRequest)),
         Effect.matchEffect({
@@ -172,7 +149,7 @@ const routes = (api: TranscriptionApi, dictation: Option.Option<DictationApi>, s
 // The transcription API on 127.0.0.1; `stop` closes the listener and the router's runtime.
 export const startServer = (
   api: TranscriptionApi,
-  port = 4318,
+  port = 0,
   dictation: Option.Option<DictationApi> = Option.none(),
   settings: Option.Option<SettingsApi> = Option.none()
 ) => {

@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { BunServices } from "@effect/platform-bun"
+import { ConfigProvider, Effect, Layer } from "effect"
 import { SttClient } from "../client/index.ts"
+
+// A client that discovers the server in `runtimeDir`, as it would in $XDG_RUNTIME_DIR.
+const discoveredIn = (runtimeDir: string) =>
+  SttClient.layerDiscovered().pipe(
+    Layer.provide(BunServices.layer),
+    Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ XDG_RUNTIME_DIR: runtimeDir })))
+  )
 
 test("sends audio and returns the transcript", async () => {
   const server = Bun.serve({
@@ -16,14 +27,16 @@ test("sends audio and returns the transcript", async () => {
     const client = SttClient.layer(server.url.href)
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* (yield* SttClient).transcribe({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
+        const stt = yield* SttClient
+        return yield* stt.transcribe({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
       }).pipe(Effect.provide(client))
     )
     expect(result).toBe("hello")
 
     const detailed = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* (yield* SttClient).transcribeDetailed({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
+        const stt = yield* SttClient
+        return yield* stt.transcribeDetailed({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
       }).pipe(Effect.provide(client))
     )
     expect(detailed).toEqual({ text: "hello" })
@@ -44,7 +57,8 @@ test("prepares the server before recording", async () => {
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* (yield* SttClient).prepare
+        const stt = yield* SttClient
+        yield* stt.prepare
       }).pipe(Effect.provide(SttClient.layer(server.url.href)))
     )
     expect(requests).toEqual(["POST /v1/prepare"])
@@ -58,7 +72,8 @@ test("reports the server's explanation of a failure", async () => {
   try {
     const error = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* (yield* SttClient).prepare
+        const stt = yield* SttClient
+        return yield* stt.prepare
       }).pipe(Effect.provide(SttClient.layer(server.url.href)), Effect.flip)
     )
     expect(error.message).toBe("Model unavailable")
@@ -75,7 +90,8 @@ test("reports an unreachable server with an actionable message", async () => {
 
   const error = await Effect.runPromise(
     Effect.gen(function* () {
-      return yield* (yield* SttClient).prepare
+      const stt = yield* SttClient
+      return yield* stt.prepare
     }).pipe(Effect.provide(SttClient.layer(url)), Effect.flip)
   )
 
@@ -88,7 +104,8 @@ test("reports a server that does not answer in time", async () => {
   try {
     const error = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* (yield* SttClient).prepare
+        const stt = yield* SttClient
+        return yield* stt.prepare
       }).pipe(Effect.provide(SttClient.layer(server.url.href, { timeout: "100 millis" })), Effect.flip)
     )
 
@@ -104,12 +121,32 @@ test("reports a reply body it cannot decode", async () => {
   try {
     const error = await Effect.runPromise(
       Effect.gen(function* () {
-        return yield* (yield* SttClient).transcribeDetailed({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
+        const stt = yield* SttClient
+        return yield* stt.transcribeDetailed({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
       }).pipe(Effect.provide(SttClient.layer(server.url.href)), Effect.flip)
     )
 
     expect(error.reason).toBe("invalid-response")
   } finally {
     await server.stop(true)
+  }
+})
+
+test("a discovered client follows the URL stt-server writes to stt.url, and says when it is not running", async () => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), "stt-client-"))
+  const server = Bun.serve({ port: 0, fetch: () => Response.json({}) })
+  const prepare = Effect.gen(function* () {
+    const stt = yield* SttClient
+    yield* stt.prepare
+  }).pipe(Effect.provide(discoveredIn(runtimeDir)))
+  try {
+    const missing = await Effect.runPromise(Effect.flip(prepare))
+    expect(missing.message).toBe("stt-server is not running; start it with `stt service install`")
+
+    writeFileSync(join(runtimeDir, "stt.url"), `${server.url.origin}\n`)
+    await Effect.runPromise(prepare)
+  } finally {
+    await server.stop(true)
+    rmSync(runtimeDir, { recursive: true, force: true })
   }
 })

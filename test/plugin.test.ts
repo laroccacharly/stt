@@ -115,8 +115,9 @@ test("parseSettings decodes stt-server's /v1/settings response and rejects inval
   expect(model.currentProvider([])).toBeNull()
 })
 
-test("normalizeServerUrl trims trailing slashes and defaults to 127.0.0.1:4318", () => {
-  expect(model.normalizeServerUrl("")).toBe("http://127.0.0.1:4318")
-  expect(model.normalizeServerUrl("http://127.0.0.1:4318///")).toBe("http://127.0.0.1:4318")
+test("normalizeServerUrl trims whitespace and trailing slashes", () => {
+  expect(model.normalizeServerUrl("")).toBe("")
+  expect(model.normalizeServerUrl("   ")).toBe("")
+  expect(model.normalizeServerUrl("http://127.0.0.1:41234///")).toBe("http://127.0.0.1:41234")
   expect(model.normalizeServerUrl(" http://127.0.0.1:9999/ ")).toBe("http://127.0.0.1:9999")
 })

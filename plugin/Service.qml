@@ -1,15 +1,15 @@
 import QtQuick
+import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Pipewire
 import "Model.js" as Model
 
-// Talks to stt-server's HTTP API (`/v1/settings`) with XMLHttpRequest, and follows PipeWire sources for the mic list.
-// Spawns no CLI processes and polls nothing while reachable and idle.
+// Talks to stt-server's HTTP API (`/v1/settings`) with XMLHttpRequest at the URL it writes to `$XDG_RUNTIME_DIR/stt.url`,
+// and follows PipeWire sources for the mic list. Spawns no CLI processes and polls nothing while reachable and idle.
 Item {
   id: root
 
-  property var settings: ({})
-
-  readonly property string serverUrl: Model.normalizeServerUrl(settings && settings.serverUrl ? String(settings.serverUrl) : "")
+  property string serverUrl: ""
   readonly property string notRunning: "stt-server is not running. Start it with: stt service install"
 
   property bool reachable: false
@@ -48,6 +48,11 @@ Item {
   }
 
   function request(method, path, body, onDone, onError) {
+    if (root.serverUrl === "") {
+      root.reachable = false
+      if (onError) onError(root.notRunning)
+      return
+    }
     var xhr = new XMLHttpRequest()
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== XMLHttpRequest.DONE) return
@@ -116,13 +121,32 @@ Item {
     })
   }
 
-  Component.onCompleted: refresh()
+  // stt-server binds an OS-assigned loopback port, so the URL changes with every start.
+  FileView {
+    id: urlFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/stt.url"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.serverUrl = Model.normalizeServerUrl(text())
+      root.refresh()
+    }
+    onLoadFailed: {
+      root.serverUrl = ""
+      root.reachable = false
+    }
+  }
 
   // Only runs while waiting for stt-server to come up or while a model download/switch is in flight.
+  // While unreachable it rereads stt.url instead, whose load refreshes: a restarted server writes a new URL there.
   Timer {
     interval: root.switchingTo !== null ? 1000 : 5000
     repeat: true
     running: !root.reachable || root.switchingTo !== null
-    onTriggered: root.refresh()
+    onTriggered: {
+      if (!root.reachable) urlFile.reload()
+      else root.refresh()
+    }
   }
 }

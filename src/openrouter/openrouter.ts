@@ -47,9 +47,7 @@ export class OpenRouter extends Context.Service<
       // Read on every request, so a rotated key is picked up without a restart.
       const apiKey = ApiKey.resolve.pipe(Effect.provideService(Keyring, keyring))
 
-      const transcribe: (pcm: Uint8Array) => Effect.Effect<string, OpenRouterError | CredentialsError> = Effect.fn("OpenRouter.transcribe")(function* (
-        pcm: Uint8Array
-      ) {
+      const transcribe = Effect.fn("OpenRouter.transcribe")(function* (pcm: Uint8Array): Effect.fn.Return<string, OpenRouterError | CredentialsError> {
         const key = yield* apiKey
         return yield* HttpClientRequest.post("/api/v1/audio/transcriptions").pipe(
           HttpClientRequest.bearerToken(Redacted.value(key)),

@@ -1,13 +1,14 @@
-import { Console, Effect, Option } from "effect"
+import { Array as Arr, Console, Effect, Option, Schema, String as Str } from "effect"
 import { Argument, Command, Flag, Prompt } from "effect/cli"
+import { discoverServerUrl } from "../../../client/index.ts"
 import { currentProvider, saveProvider } from "../../config/config.ts"
 import { PROVIDERS, ProviderName } from "../../provider/provider.ts"
 import { prepareLocalProvider } from "../../provider/transcriber.ts"
-import { makeSettingsClient, providerChoices } from "../../server/settings.ts"
-import { serverUrl } from "../toggle.ts"
+import { makeSettingsClient, ProviderChoice, providerChoices } from "../../server/settings.ts"
 
 const NAMES = ProviderName.literals
-const NAME_WIDTH = Math.max(...NAMES.map((name) => name.length))
+const NAME_WIDTH = Math.max(...Arr.map(NAMES, (name) => name.length))
+const encodeProviderChoices = Schema.encodeSync(Schema.fromJsonString(Schema.Array(ProviderChoice)))
 
 const marker = (name: ProviderName, current: ProviderName) => {
   if (name === current) {
@@ -17,14 +18,15 @@ const marker = (name: ProviderName, current: ProviderName) => {
 }
 
 const printTable = (current: ProviderName) =>
-  Effect.forEach(NAMES, (name) => Console.log(`${marker(name, current)} ${name.padEnd(NAME_WIDTH)}  ${PROVIDERS[name].label}`), { discard: true })
+  Effect.forEach(NAMES, (name) => Console.log(`${marker(name, current)} ${Str.padEnd(NAME_WIDTH)(name)}  ${PROVIDERS[name].label}`), { discard: true })
 
-const printJson = (current: ProviderName) => Console.log(JSON.stringify(providerChoices(current)))
+const printJson = (current: ProviderName) => Console.log(encodeProviderChoices(providerChoices(current)))
 
 const json = Flag.Boolean("json").pipe(Flag.withDefault(false), Flag.withDescription("Print the providers as JSON: [{ name, label, current }]"))
 
 // Prefer stt-server when running so provider state has one owner; fall back to config.json when the service is stopped.
-const activeProvider = Effect.suspend(() => makeSettingsClient(serverUrl()).get).pipe(
+const activeProvider = discoverServerUrl.pipe(
+  Effect.flatMap((url) => makeSettingsClient(url).get),
   Effect.map((snapshot) => snapshot.provider),
   Effect.catchIf(
     (error) => error.reason === "unreachable",
@@ -45,7 +47,7 @@ const list = Command.make("ls", { json }, ({ json }) =>
 
 const choose = Effect.gen(function* () {
   const current = yield* activeProvider
-  const choices = NAMES.map((name) => ({ title: name, value: name, description: PROVIDERS[name].label }))
+  const choices = Arr.map(NAMES, (name) => ({ title: name, value: name, description: PROVIDERS[name].label }))
   return yield* Prompt.run(Prompt.Select({ message: `Provider (now ${current})`, choices }))
 })
 
@@ -56,7 +58,8 @@ const switchLocally = Effect.fnUntraced(function* (provider: ProviderName) {
 })
 
 const switchTo = Effect.fnUntraced(function* (provider: ProviderName) {
-  yield* Effect.suspend(() => makeSettingsClient(serverUrl()).setProvider(provider)).pipe(
+  yield* discoverServerUrl.pipe(
+    Effect.flatMap((url) => makeSettingsClient(url).setProvider(provider)),
     Effect.asVoid,
     Effect.catchIf(
       (error) => error.reason === "unreachable",

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import * as Portless from "effect-lib/portless"
 import { SttClient } from "../client/index.ts"
 import { startServer } from "../src/server/server.ts"
 import { fakeOpenRouter, Sandbox } from "./sandbox.ts"
@@ -61,7 +62,8 @@ test("client prepares, then sends browser audio through the server and transcrip
 
   await Effect.runPromise(
     Effect.gen(function* () {
-      yield* (yield* SttClient).prepare
+      const stt = yield* SttClient
+      yield* stt.prepare
     }).pipe(Effect.provide(client))
   )
   expect(upstream.requests).toHaveLength(0)
@@ -84,7 +86,8 @@ test("client prepares, then sends browser audio through the server and transcrip
   const data = Uint8Array.from(encoded.stdout).buffer
   const transcript = await Effect.runPromise(
     Effect.gen(function* () {
-      return yield* (yield* SttClient).transcribeDetailed({ data, contentType: "audio/webm" })
+      const stt = yield* SttClient
+      return yield* stt.transcribeDetailed({ data, contentType: "audio/webm" })
     }).pipe(Effect.provide(client))
   )
   expect(transcript).toEqual({ model: "microsoft/mai-transcribe-2", provider: "openrouter", text: "browser speech" })
@@ -266,4 +269,14 @@ test("settings HTTP API lists and switches provider and mic, stops old local mod
     headers: { host: "evil.example:4318" },
   })
   expect(rebind.status).toBe(403)
+
+  // The server binds an ephemeral port, registers in the sandbox's portless registry and stt.url, and unregisters on exit.
+  const lookup = Effect.flatMap(Effect.service(Portless.Registry), (registry) => registry.lookup("stt")).pipe(
+    Effect.provide(Portless.registryLayer({ stateHome: sandbox.path("state"), runtimeDir: sandbox.path("runtime") }))
+  )
+  expect(Number(new URL(url).port)).toBeGreaterThan(0)
+  expect(await Effect.runPromise(lookup)).toEqual(Option.some(url))
+  await sandbox.stopServer()
+  expect(await Effect.runPromise(lookup)).toEqual(Option.none())
+  expect(existsSync(sandbox.path("runtime", "stt.url"))).toBe(false)
 })

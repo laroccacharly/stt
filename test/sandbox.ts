@@ -31,6 +31,7 @@ export class Sandbox {
   readonly dir = mkdtempSync(join(tmpdir(), "stt-test-"))
   readonly bin = join(this.dir, "bin")
   readonly env: Record<string, string>
+  serverUrl = ""
   private server: ReturnType<typeof Bun.spawn> | null = null
 
   constructor(extraEnv: Readonly<Record<string, string>> = {}) {
@@ -38,10 +39,10 @@ export class Sandbox {
     for (const [name, body] of Object.entries(FAKES)) {
       this.script(name, body)
     }
-    for (const directory of ["runtime/stt", "config", "data", "cache", "home/.config/hypr"]) {
+    for (const directory of ["runtime/stt", "config", "data", "cache", "state", "home/.config/hypr"]) {
       mkdirSync(join(this.dir, directory), { recursive: true })
     }
-    const { WAYLAND_DISPLAY: _wayland, ...inherited } = process.env
+    const { WAYLAND_DISPLAY: _wayland, STT_SERVER_URL: _serverUrl, ...inherited } = process.env
     this.env = {
       ...Object.fromEntries(Object.entries(inherited).filter((entry): entry is [string, string] => entry[1] !== undefined)),
       PATH: `${this.bin}:${process.env["PATH"] ?? ""}`,
@@ -50,12 +51,11 @@ export class Sandbox {
       XDG_CONFIG_HOME: join(this.dir, "config"),
       XDG_DATA_HOME: join(this.dir, "data"),
       XDG_CACHE_HOME: join(this.dir, "cache"),
+      XDG_STATE_HOME: join(this.dir, "state"),
       STT_TYPED: join(this.dir, "typed"),
       STT_NOTIFIED: join(this.dir, "notified"),
       STT_SYSTEMCTL: join(this.dir, "systemctl"),
       STT_UV: join(this.dir, "uv"),
-      // Isolate CLI calls from any real stt-server listening on 4318 until startServer() binds a sandbox port.
-      STT_SERVER_URL: "http://127.0.0.1:9",
       OPENROUTER_API_KEY: KEY,
       ...extraEnv,
     }
@@ -79,20 +79,30 @@ export class Sandbox {
     return readFileSync(path, "utf8")
   }
 
+  // The URL the server wrote to stt.url once it answers, as clients find it.
+  private async probeServer(): Promise<string | null> {
+    const urlFile = this.path("runtime", "stt.url")
+    if (!existsSync(urlFile)) {
+      return null
+    }
+    const url = readFileSync(urlFile, "utf8").trim()
+    try {
+      await fetch(url)
+      return url
+    } catch {
+      return null
+    }
+  }
+
   async startServer(): Promise<string> {
-    const reservation = Bun.serve({ port: 0, fetch: () => new Response() })
-    const port = reservation.port
-    await reservation.stop(true)
-    const url = `http://127.0.0.1:${port}`
-    this.env["STT_SERVER_URL"] = url
-    this.server = Bun.spawn(["bun", CLI, "serve", "--port", String(port)], { env: this.env, stdout: "ignore", stderr: "ignore" })
+    this.server = Bun.spawn(["bun", CLI, "serve"], { env: this.env, stdout: "ignore", stderr: "ignore" })
     for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        await fetch(url)
+      const url = await this.probeServer()
+      if (url !== null) {
+        this.serverUrl = url
         return url
-      } catch {
-        await Bun.sleep(50)
       }
+      await Bun.sleep(50)
     }
     throw new Error("stt server did not start")
   }
@@ -112,7 +122,7 @@ export class Sandbox {
 
   // What the server's dictation is doing: idle, recording or transcribing.
   async dictationState(): Promise<string> {
-    const response = await fetch(new URL("/v1/dictation", this.env["STT_SERVER_URL"]))
+    const response = await fetch(new URL("/v1/dictation", this.serverUrl))
     const { state } = (await response.json()) as { state: string }
     return state
   }

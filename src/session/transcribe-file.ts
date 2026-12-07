@@ -33,23 +33,22 @@ const transcribePieces = (pcm: Uint8Array, transcriber: Transcriber) =>
   )
 
 // The transcript of PCM at SAMPLE_RATE, such as a dictation, with `provider`.
-export const transcribePcm: (pcm: Uint8Array, provider: ProviderName) => Effect.Effect<string, TranscribeError, TranscribeServices> = Effect.fn(
-  "transcribePcm"
-)(function* (pcm: Uint8Array, provider: ProviderName) {
+export const transcribePcm = Effect.fn("transcribePcm")(function* (
+  pcm: Uint8Array,
+  provider: ProviderName
+): Effect.fn.Return<string, TranscribeError, TranscribeServices> {
   const transcriber = yield* transcriberFor(provider)
   yield* transcriber.prepare
   return yield* transcribePieces(pcm, transcriber)
 })
 
 // The transcript of an audio or video file with `provider`, without the microphone, overlay, pasting or history.
-export const transcribeFile: (
+export const transcribeFile = Effect.fn("transcribeFile")(function* (
   path: string,
   provider: ProviderName
-) => Effect.Effect<string, TranscribeError | FfmpegError | JsonStoreError, Ffmpeg | TranscribeServices | FileSystem.FileSystem> = Effect.fn("transcribeFile")(
-  function* (path: string, provider: ProviderName) {
-    const transcriber = yield* transcriberFor(provider)
-    // Before decoding, so the local model loads meanwhile.
-    yield* transcriber.prepare
-    return yield* transcribePieces(yield* decode(path), transcriber)
-  }
-)
+): Effect.fn.Return<string, TranscribeError | FfmpegError | JsonStoreError, Ffmpeg | TranscribeServices | FileSystem.FileSystem> {
+  const transcriber = yield* transcriberFor(provider)
+  // Before decoding, so the local model loads meanwhile.
+  yield* transcriber.prepare
+  return yield* transcribePieces(yield* decode(path), transcriber)
+})
