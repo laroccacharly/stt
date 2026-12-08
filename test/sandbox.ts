@@ -85,7 +85,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "stt-test-" })
   const path = (...parts: ReadonlyArray<string>) => paths.join(dir, ...parts)
   const bin = path("bin")
-  const portless = testRegistry(dir)
+  const portless = testRegistry(path("portless"))
   const inheritedPath = yield* Config.String("PATH").pipe(Config.withDefault(""))
   const env: Env = {
     // A real session's display and server must not leak in.
@@ -95,6 +95,8 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
     HOME: path("home"),
     ...portless.env,
     XDG_CONFIG_HOME: path("config"),
+    XDG_STATE_HOME: path("state"),
+    XDG_RUNTIME_DIR: path("runtime"),
     XDG_DATA_HOME: path("data"),
     XDG_CACHE_HOME: path("cache"),
     STT_TYPED: path("typed"),

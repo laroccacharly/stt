@@ -29,7 +29,7 @@ export interface AudioInput {
 
 const NOT_RUNNING = "stt-server is not running; start it with `stt service install`"
 
-/** The running stt-server's URL: `STT_SERVER_URL` when set, else the one it wrote to `$XDG_RUNTIME_DIR/stt.url`. */
+/** The running stt-server's URL: `STT_SERVER_URL` when set, else the one it wrote to `~/.portless/stt.url`. */
 export const discoverServerUrl: Effect.Effect<string, SttClientError, FileSystem.FileSystem> = discover(SERVICE_NAME, {
   overrideEnv: SERVER_URL_ENV,
 }).pipe(Effect.mapError(() => new SttClientError({ message: NOT_RUNNING, reason: "unreachable" })))
@@ -65,7 +65,7 @@ export class SttClient extends Context.Service<
       SttClient,
       Effect.gen(function* () {
         const http = yield* HttpClient.HttpClient
-        // The FileSystem and the config (STT_SERVER_URL, XDG_RUNTIME_DIR) the layer was built with.
+        // The FileSystem and the config (STT_SERVER_URL, PORTLESS_DIR) the layer was built with.
         const context = yield* Effect.context<FileSystem.FileSystem>()
         return make(http, discoverServerUrl.pipe(Effect.provide(context)), options)
       })

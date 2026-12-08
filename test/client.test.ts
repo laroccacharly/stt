@@ -8,7 +8,7 @@ import { runTest, stubServer } from "./harness.ts"
 
 const AUDIO = { data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" }
 
-// A client that discovers the server in `portless`'s runtime directory, as it would in $XDG_RUNTIME_DIR.
+// A client that discovers the server in `portless`'s directory, as it would in ~/.portless.
 const discoveredIn = (portless: TestRegistry) =>
   SttClient.layerDiscovered().pipe(
     Layer.provide(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer, ConfigProvider.layer(ConfigProvider.fromUnknown(portless.env))))

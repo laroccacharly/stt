@@ -7,7 +7,7 @@
       "dependencies": {
         "@effect/platform-bun": "4.1.2",
         "effect": "4.1.2",
-        "effect-lib": "github:laroccacharly/effect-lib#v0.51.0",
+        "effect-lib": "github:laroccacharly/effect-lib#v0.52.0",
         "overlay": "github:laroccacharly/overlay#v0.1.1",
       },
       "devDependencies": {
@@ -165,7 +165,7 @@
 
     "effect": ["effect@4.1.2", "", {}, "sha512-d3Oah1WyKxFLFh19yWheS5IXIVaITzxZ71JkE1rkUozq/6EcJSU5nPk5bF2QrSygZ3SQoiNQB8TsxFriyMeMaQ=="],
 
-    "effect-lib": ["effect-lib@github:laroccacharly/effect-lib#6c47c8f", { "peerDependencies": { "@effect/platform-bun": "^4.1.0", "alchemy": "^2.0.0-beta.88", "effect": "^4.1.0" }, "optionalPeers": ["alchemy"], "bin": { "elib": "./src/cli.ts" } }, "laroccacharly-effect-lib-6c47c8f", "sha512-3/6pCiWvOHpFI/33aS5DycHFUFnK+4bZHT+oMX03IxV0Pausb78Ne5ExbgeZW23vzYktTTUN9HHn9JB/wBUrjQ=="],
+    "effect-lib": ["effect-lib@github:laroccacharly/effect-lib#60c6ef0", { "peerDependencies": { "@effect/platform-bun": "^4.1.0", "alchemy": "^2.0.0-beta.88", "effect": "^4.1.0" }, "optionalPeers": ["alchemy"], "bin": { "elib": "./src/cli.ts" } }, "laroccacharly-effect-lib-60c6ef0", "sha512-mSE+JlSSOelGonO5ddYfLaLfISW3wztF4yC5aA17fR12etD7yoNdOGaANRx8xgvMoCAI18NOHnBGZyAQ5zZ3nA=="],
 
     "overlay": ["overlay@github:laroccacharly/overlay#b0d99f7", { "peerDependencies": { "effect": "^4.0.0" } }, "laroccacharly-overlay-b0d99f7", "sha512-9rE5Be5LnVgoT4QbtyuGjvn1HLjLoVvc2L1Z+n9ZnKIiWyge5A1V4g4pJ3rUgllX2Lad68HQhNABV6MZxFivRQ=="],
 
