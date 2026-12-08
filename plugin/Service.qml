@@ -4,7 +4,7 @@ import Quickshell.Io
 import Quickshell.Services.Pipewire
 import "Model.js" as Model
 
-// Talks to stt-server's HTTP API (`/v1/settings`) with XMLHttpRequest at the URL it writes to `$XDG_RUNTIME_DIR/stt.url`,
+// Talks to stt-server's HTTP API (`/v1/settings`) with XMLHttpRequest at the URL it writes to `~/.portless/stt.url`,
 // and follows PipeWire sources for the mic list. Spawns no CLI processes and polls nothing while reachable and idle.
 Item {
   id: root
@@ -124,7 +124,7 @@ Item {
   // stt-server binds an OS-assigned loopback port, so the URL changes with every start.
   FileView {
     id: urlFile
-    path: Quickshell.env("XDG_RUNTIME_DIR") + "/stt.url"
+    path: Quickshell.env("HOME") + "/.portless/stt.url"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()

@@ -1,6 +1,6 @@
 {
   "name": "stt",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "private": true,
   "description": "Speech to text for Hyprland: press End, speak, press End again",
   "license": "MIT",
@@ -16,6 +16,7 @@
     "lint": "ts-lint && oxfmt --check",
     "format": "oxfmt",
     "pack:client": "bun ./scripts/pack-client.ts",
+    "release": "git add -A && git commit -m v$npm_package_version && git tag v$npm_package_version && git push origin main v$npm_package_version",
     "release:client": "bun ./scripts/release-client.ts"
   },
   "dependencies": {
