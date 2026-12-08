@@ -1,6 +1,6 @@
 {
   "name": "stt",
-  "version": "1.13.0",
+  "version": "1.13.1",
   "private": true,
   "description": "Speech to text for Hyprland: press End, speak, press End again",
   "license": "MIT",
@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "ts-lint && oxfmt --check",
     "format": "oxfmt",
-    "pack:client": "bun ./scripts/pack-client.ts"
+    "pack:client": "bun ./scripts/pack-client.ts",
+    "release:client": "bun run pack:client && v=$(bun -p \"require('./client/package.json').version\") && gh release create client-v$v dist/client/laroccacharly-stt-client-$v.tgz --target main --title \"STT client $v\" --notes \"bun add https://github.com/laroccacharly/stt/releases/download/client-v$v/laroccacharly-stt-client-$v.tgz\""
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.2",
