@@ -1,6 +1,6 @@
 {
-  "name": "@laroccacharly/stt-client",
-  "version": "0.5.0",
+  "name": "stt-client",
+  "version": "0.6.0",
   "license": "MIT",
   "files": [
     "index.js",

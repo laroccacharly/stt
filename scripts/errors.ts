@@ -9,12 +9,30 @@ export class ClientBundleError extends Schema.TaggedError<ClientBundleError, { r
   }
 }
 
-// A command the pack runs, tsc or bun pm pack, exited with an error.
-export class PackCommandError extends Schema.TaggedError<PackCommandError, { readonly brand: unique symbol }>()("PackCommandError", {
+// A command a script runs (tsc, bun pm pack, git, gh) exited with an error or timed out.
+export class CommandFailedError extends Schema.TaggedError<CommandFailedError, { readonly brand: unique symbol }>()("CommandFailedError", {
   command: Schema.String,
   output: Schema.String,
 }) {
   override get message(): string {
     return `${this.command} failed: ${this.output}`
+  }
+}
+
+// The release would tag HEAD but pack files that differ from it.
+export class UncommittedChangesError extends Schema.TaggedError<UncommittedChangesError, { readonly brand: unique symbol }>()("UncommittedChangesError", {
+  files: Schema.String,
+}) {
+  override get message(): string {
+    return `commit these changes before releasing the client:\n${this.files}`
+  }
+}
+
+// HEAD is on no branch of the remote, so GitHub cannot tag it.
+export class UnpushedCommitError extends Schema.TaggedError<UnpushedCommitError, { readonly brand: unique symbol }>()("UnpushedCommitError", {
+  commit: Schema.String,
+}) {
+  override get message(): string {
+    return `push ${this.commit} before releasing the client`
   }
 }

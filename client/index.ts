@@ -47,7 +47,7 @@ export class SttClient extends Context.Service<
     readonly transcribe: (audio: AudioInput) => Effect.Effect<string, SttClientError>
     readonly transcribeDetailed: (audio: AudioInput) => Effect.Effect<Transcript, SttClientError>
   }
->()("@laroccacharly/stt-client/SttClient") {
+>()("stt-client/SttClient") {
   /** A client for the server at `baseUrl`. */
   static layer(baseUrl: string, options: SttClientOptions = {}): Layer.Layer<SttClient, never, HttpClient.HttpClient> {
     return Layer.effect(
