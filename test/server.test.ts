@@ -1,282 +1,286 @@
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { Effect, Option } from "effect"
+import { Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import * as Portless from "effect-lib/portless"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { SttClient } from "../client/index.ts"
-import { startServer } from "../src/server/server.ts"
-import { fakeOpenRouter, Sandbox } from "./sandbox.ts"
+import { startServer, type TranscriptionApi } from "../src/server/server.ts"
+import { request, runTest } from "./harness.ts"
+import { fakeOpenRouter, makeSandbox, type Sandbox } from "./sandbox.ts"
 
-test("answers a health check and keeps other unknown paths JSON", async () => {
-  const server = startServer(
-    {
-      prepare: Effect.void,
-      transcribe: () => Effect.succeed({ model: "test-model", provider: "test-provider", text: "unused" }),
-    },
-    0
-  )
-  try {
-    const health = await fetch(new URL("/health", server.url))
-    expect(health.status).toBe(200)
-    expect(await health.json()).toEqual({ ok: true })
+// A server that a SIGKILL left behind: its pid is never a live process.
+const GONE = 2_147_483_647
 
-    const missing = await fetch(new URL("/v1/missing", server.url), { method: "POST" })
-    expect(missing.status).toBe(404)
-    expect(await missing.json()).toEqual({ message: "Not found" })
-  } finally {
-    await server.stop()
-  }
+const UNUSED: TranscriptionApi["transcribe"] = () => Effect.succeed({ model: "test-model", provider: "test-provider", text: "unused" })
+
+const ModelPid = Schema.fromJsonString(Schema.Struct({ model: Schema.Finite, server: Schema.Finite }))
+
+// Records which server owns a model, the way the server writes it.
+const writePidFile = Effect.fn("server.test.writePidFile")(function* (sandbox: Sandbox, name: string, model: number, server: number) {
+  const text = yield* Schema.encodeEffect(ModelPid)({ model, server })
+  yield* sandbox.write(`runtime/stt/${name}.pid`, text)
 })
 
-test("accepts octet-stream and video bodies for the decoder", async () => {
-  const bodies: Array<string> = []
-  const server = startServer(
-    {
-      prepare: Effect.void,
-      transcribe: (path) =>
-        Effect.promise(async () => {
-          bodies.push(await Bun.file(path).text())
-          return { model: "test-model", provider: "test-provider", text: "unused" }
-        }),
-    },
-    0
-  )
-  try {
-    for (const contentType of ["application/octet-stream", "video/mp4"]) {
-      const response = await fetch(new URL("/v1/transcribe", server.url), { body: "bytes", headers: { "content-type": contentType }, method: "POST" })
-      expect(response.status).toBe(200)
-    }
-    expect(bodies).toEqual(["bytes", "bytes"])
-  } finally {
-    await server.stop()
-  }
+const readPidFile = (sandbox: Sandbox, name: string) => sandbox.read(`runtime/stt/${name}.pid`).pipe(Effect.flatMap(Schema.decodeEffect(ModelPid)))
+
+// A detached process standing in for a model, as uv runs it; killed when the scope closes.
+const fakeModel = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  return yield* spawner.spawn(ChildProcess.make("sleep", ["60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" }))
 })
 
-test("client prepares, then sends browser audio through the server and transcription pipeline", async () => {
-  using upstream = fakeOpenRouter(200, { text: "browser speech" })
-  using sandbox = new Sandbox({ STT_OPENROUTER_URL: upstream.url })
-  await sandbox.stt("provider", "set", "openrouter")
-  // Runs the actual CLI in its isolated environment, so its config and credentials are used.
-  const url = await sandbox.startServer()
-  const client = SttClient.layer(url)
+// A process killed by a signal has no exit code, so its exitCode fails: either way it is gone.
+const exitsWithin = (handle: ChildProcessSpawner.ChildProcessHandle, duration: Duration.Input) =>
+  handle.exitCode.pipe(Effect.exit, Effect.timeoutOption(duration), Effect.map(Option.isSome))
 
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const stt = yield* SttClient
-      yield* stt.prepare
-    }).pipe(Effect.provide(client))
+// A socket something listens on, as a loaded model's.
+const listeningSocket = (path: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => Bun.listen({ unix: path, socket: { data: () => {} } })),
+    (listener) => Effect.sync(() => listener.stop(true))
   )
-  expect(upstream.requests).toHaveLength(0)
 
-  const encoded = Bun.spawnSync([
+// A tenth of a second of browser audio: Opus in WebM.
+const browserAudio = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const encode = ChildProcess.make(
     "ffmpeg",
-    "-loglevel",
-    "error",
-    "-f",
-    "lavfi",
-    "-i",
-    "sine=frequency=440:duration=0.1",
-    "-c:a",
-    "libopus",
-    "-f",
-    "webm",
-    "pipe:1",
-  ])
-  expect(encoded.exitCode).toBe(0)
-  const data = Uint8Array.from(encoded.stdout).buffer
-  const transcript = await Effect.runPromise(
+    ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.1", "-c:a", "libopus", "-f", "webm", "pipe:1"],
+    { stdin: "ignore" }
+  )
+  const chunks = yield* spawner.spawn(encode).pipe(
+    Effect.flatMap((handle) => Stream.runCollect(handle.stdout)),
+    Effect.scoped
+  )
+  return Buffer.concat(chunks)
+})
+
+const openRouterServer = Effect.fn("server.test.openRouterServer")(function* (reply: object) {
+  const upstream = yield* fakeOpenRouter(200, reply)
+  const sandbox = yield* makeSandbox({ STT_OPENROUTER_URL: upstream.url })
+  yield* sandbox.sttOk("provider", "set", "openrouter")
+  return { upstream, sandbox }
+})
+
+test("answers a health check and keeps other unknown paths JSON", () =>
+  runTest(
     Effect.gen(function* () {
-      const stt = yield* SttClient
-      return yield* stt.transcribeDetailed({ data, contentType: "audio/webm" })
-    }).pipe(Effect.provide(client))
-  )
-  expect(transcript).toEqual({ model: "microsoft/mai-transcribe-2", provider: "openrouter", text: "browser speech" })
-  expect(upstream.requests).toHaveLength(1)
-  expect(upstream.requests[0]?.body.input_audio.format).toBe("wav")
-})
+      const server = yield* startServer({ prepare: Effect.void, transcribe: UNUSED }, 0)
 
-test("uploads longer than a short recording reach the decoder", async () => {
-  using upstream = fakeOpenRouter(200, { text: "unused" })
-  using sandbox = new Sandbox({ STT_OPENROUTER_URL: upstream.url })
-  await sandbox.stt("provider", "set", "openrouter")
-  const url = await sandbox.startServer()
+      const health = yield* request(new URL("/health", server.url).href)
+      expect(health).toEqual({ status: 200, body: { ok: true } })
 
-  // 26 MB of noise is not decodable audio, but it must fail in ffmpeg rather than be rejected for its size.
-  const response = await fetch(`${url}/v1/transcribe`, {
-    body: new Uint8Array(26 * 1024 * 1024),
-    headers: { "content-type": "audio/webm" },
-    method: "POST",
-  })
-
-  expect(response.status).toBe(502)
-  expect(await response.json()).toMatchObject({ message: expect.any(String) })
-})
-
-test("a model an earlier server left behind is stopped when OpenRouter is used", async () => {
-  using upstream = fakeOpenRouter(200, { text: "remote" })
-  using sandbox = new Sandbox({ STT_OPENROUTER_URL: upstream.url })
-  await sandbox.stt("provider", "set", "openrouter")
-  // A detached process, like the one uv runs, recorded the way a killed server leaves it.
-  const model = Bun.spawn(["sleep", "60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-  // The server that started it is gone, as after a SIGKILL.
-  writeFileSync(join(sandbox.path("runtime", "stt"), "phonon.pid"), JSON.stringify({ model: model.pid, server: 2_147_483_647 }))
-  const url = await sandbox.startServer()
-  try {
-    const file = sandbox.path("hello.wav")
-    Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", join(import.meta.dir, "fixtures", "hello.pcm"), file])
-    const response = await fetch(`${url}/v1/transcribe`, {
-      body: new Uint8Array(await Bun.file(file).arrayBuffer()),
-      headers: { "content-type": "audio/wav" },
-      method: "POST",
+      const missing = yield* request(new URL("/v1/missing", server.url).href, { method: "POST" })
+      expect(missing).toEqual({ status: 404, body: { message: "Not found" } })
     })
-    expect(await response.json()).toMatchObject({ text: "remote" })
-    expect(await Promise.race([model.exited.then(() => true), Bun.sleep(3_000).then(() => false)])).toBe(true)
-  } finally {
-    model.kill()
-  }
-})
+  ))
 
-test("a client leaves a model another server owns alone", async () => {
-  using upstream = fakeOpenRouter(200, { text: "remote" })
-  using sandbox = new Sandbox({ STT_OPENROUTER_URL: upstream.url })
-  await sandbox.stt("provider", "set", "openrouter")
-  const spawn = (args: string[]) => Bun.spawn(args, { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-  const model = spawn(["sleep", "60"])
-  const owner = spawn(["sleep", "60"])
-  const pidFile = join(sandbox.path("runtime", "stt"), "phonon.pid")
-  writeFileSync(pidFile, JSON.stringify({ model: model.pid, server: owner.pid }))
-  await sandbox.startServer()
-  try {
-    const file = sandbox.path("hello.wav")
-    Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", join(import.meta.dir, "fixtures", "hello.pcm"), file])
-    // Both the server and this client's own exit run the model's cleanup; neither may touch the owner's model.
-    expect((await sandbox.stt("transcribe", file)).stdout.trim()).toBe("remote")
-    expect(existsSync(pidFile)).toBe(true)
-    expect(model.exitCode).toBeNull()
-  } finally {
-    model.kill()
-    owner.kill()
-  }
-})
+test("accepts octet-stream and video bodies for the decoder", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const bodies: Array<string> = []
+      const transcribe: TranscriptionApi["transcribe"] = (path) =>
+        fs.readFileString(path).pipe(
+          Effect.tap((body) => Effect.sync(() => bodies.push(body))),
+          Effect.andThen(UNUSED(path)),
+          Effect.orDie
+        )
+      const server = yield* startServer({ prepare: Effect.void, transcribe }, 0)
 
-test("preparing another provider releases the previous local model", async () => {
-  using sandbox = new Sandbox()
-  const config = sandbox.path("config", "stt", "config.json")
-  await sandbox.stt("provider", "set", "qwen3-asr-1.7b")
-  const model = Bun.spawn(["sleep", "60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-  const listener = Bun.listen({ unix: sandbox.path("runtime", "stt", "qwen.sock"), socket: { data() {} } })
-  writeFileSync(sandbox.path("runtime", "stt", "qwen.pid"), JSON.stringify({ model: model.pid, server: 2_147_483_647 }))
-  const url = await sandbox.startServer()
-  try {
-    expect((await fetch(`${url}/v1/prepare`, { method: "POST" })).status).toBe(200)
-    writeFileSync(config, JSON.stringify({ provider: "phonon-2.5-en" }))
-    expect((await fetch(`${url}/v1/prepare`, { method: "POST" })).status).toBe(200)
-    expect(await Promise.race([model.exited.then(() => true), Bun.sleep(3_000).then(() => false)])).toBe(true)
-  } finally {
-    listener.stop(true)
-    model.kill()
-  }
-})
+      for (const contentType of ["application/octet-stream", "video/mp4"]) {
+        const reply = yield* request(new URL("/v1/transcribe", server.url).href, {
+          method: "POST",
+          bytes: { data: new TextEncoder().encode("bytes"), contentType },
+        })
+        expect(reply.status).toBe(200)
+      }
+      expect(bodies).toEqual(["bytes", "bytes"])
+    })
+  ))
 
-test("an adopted model is owned by the adopting server", async () => {
-  using sandbox = new Sandbox()
-  // A model an earlier server left behind: listening on the socket, owned by a server that is gone.
-  const model = Bun.spawn(["sleep", "60"], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-  const listener = Bun.listen({ unix: sandbox.path("runtime", "stt", "phonon.sock"), socket: { data() {} } })
-  const pidFile = sandbox.path("runtime", "stt", "phonon.pid")
-  const ownerOf = () => JSON.parse(readFileSync(pidFile, "utf8")) as { server: number }
-  writeFileSync(pidFile, JSON.stringify({ model: model.pid, server: 2_147_483_647 }))
-  const url = await sandbox.startServer()
-  try {
-    expect((await fetch(`${url}/v1/prepare`, { method: "POST" })).status).toBe(200)
-    expect(ownerOf().server).not.toBe(2_147_483_647)
-    // A command that only builds the layer and exits must leave the server's model alone.
-    expect((await sandbox.stt("provider", "ls")).code).toBe(0)
-    expect(model.exitCode).toBeNull()
-    expect(ownerOf().server).not.toBe(2_147_483_647)
-  } finally {
-    listener.stop(true)
-    model.kill()
-  }
-})
+test("client prepares, then sends browser audio through the server and transcription pipeline", () =>
+  runTest(
+    Effect.gen(function* () {
+      const { upstream, sandbox } = yield* openRouterServer({ text: "browser speech" })
+      // Runs the actual CLI in its isolated environment, so its config and credentials are used.
+      const url = yield* sandbox.startServer
+      const stt = yield* Effect.service(SttClient).pipe(Effect.provide(SttClient.layer(url)))
 
-test("settings HTTP API lists and switches provider and mic, stops old local models, and rejects cross-origin/non-loopback requests", async () => {
-  using sandbox = new Sandbox()
-  const url = await sandbox.startServer()
+      yield* stt.prepare
+      expect(upstream.requests).toHaveLength(0)
 
-  const initial = await fetch(`${url}/v1/settings`)
-  expect(initial.status).toBe(200)
-  expect(await initial.json()).toMatchObject({
-    provider: "phonon-2.5-en",
-    mic: "",
-    switchingTo: null,
-    switchError: null,
-  })
+      const audio = yield* browserAudio
+      const transcript = yield* stt.transcribeDetailed({ data: Uint8Array.from(audio).buffer, contentType: "audio/webm" })
 
-  // Switching the mic persists to config.json and can be cleared back to default.
-  const setMic = await fetch(`${url}/v1/settings/mic`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mic: "alsa_input.usb-AT2040" }),
-  })
-  expect(setMic.status).toBe(200)
-  expect(await setMic.json()).toMatchObject({ mic: "alsa_input.usb-AT2040" })
-  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toMatchObject({ mic: "alsa_input.usb-AT2040" })
+      expect(transcript).toEqual({ model: "microsoft/mai-transcribe-2", provider: "openrouter", text: "browser speech" })
+      expect(upstream.requests).toHaveLength(1)
+      expect(upstream.requests[0]?.body.input_audio.format).toBe("wav")
+    })
+  ))
 
-  const clearMic = await fetch(`${url}/v1/settings/mic`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mic: "" }),
-  })
-  expect(clearMic.status).toBe(200)
-  expect(await clearMic.json()).toMatchObject({ mic: "" })
-  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({})
+test("uploads longer than a short recording reach the decoder", () =>
+  runTest(
+    Effect.gen(function* () {
+      const { sandbox } = yield* openRouterServer({ text: "unused" })
+      const url = yield* sandbox.startServer
 
-  // Switching the provider prepares a local model, persists config.json, and stops previously running local models.
-  const setQwen = await fetch(`${url}/v1/settings/provider`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ provider: "qwen3-asr-1.7b" }),
-  })
-  expect(setQwen.status).toBe(200)
-  expect(await setQwen.json()).toMatchObject({ provider: "qwen3-asr-1.7b", switchingTo: null, switchError: null })
-  expect(sandbox.read("uv")).toContain("qwen.py --prepare")
+      // 26 MB of noise is not decodable audio, but it must fail in ffmpeg rather than be rejected for its size.
+      const reply = yield* request(`${url}/v1/transcribe`, {
+        method: "POST",
+        bytes: { data: new Uint8Array(26 * 1024 * 1024), contentType: "audio/webm" },
+      })
 
-  // The CLI uses the running server for `stt provider ls` and `stt provider set`.
-  const cliSet = await sandbox.stt("provider", "set", "openrouter")
-  expect(cliSet.code).toBe(0)
-  expect(cliSet.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
-  const afterCli = await (await fetch(`${url}/v1/settings`)).json()
-  expect(afterCli).toMatchObject({ provider: "openrouter" })
+      expect(reply.status).toBe(502)
+      expect(reply.body).toMatchObject({ message: expect.any(String) })
+    })
+  ))
 
-  // Invalid provider returns 400.
-  const invalid = await fetch(`${url}/v1/settings/provider`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ provider: "not-a-provider" }),
-  })
-  expect(invalid.status).toBe(400)
+test("a model an earlier server left behind is stopped when OpenRouter is used", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { sandbox } = yield* openRouterServer({ text: "remote" })
+      const model = yield* fakeModel
+      yield* writePidFile(sandbox, "phonon", model.pid, GONE)
+      const url = yield* sandbox.startServer
+      const file = yield* sandbox.fixtureWav("hello.pcm")
+      const wav = yield* fs.readFile(file)
 
-  // Cross-origin and non-loopback Host requests are rejected with 403.
-  const crossOrigin = await fetch(`${url}/v1/settings/mic`, {
-    method: "PUT",
-    headers: { "content-type": "application/json", origin: "https://evil.example" },
-    body: JSON.stringify({ mic: "bad" }),
-  })
-  expect(crossOrigin.status).toBe(403)
+      const reply = yield* request(`${url}/v1/transcribe`, { method: "POST", bytes: { data: wav, contentType: "audio/wav" } })
 
-  const rebind = await fetch(`${url}/v1/settings`, {
-    headers: { host: "evil.example:4318" },
-  })
-  expect(rebind.status).toBe(403)
+      expect(reply.body).toMatchObject({ text: "remote" })
+      const stopped = yield* exitsWithin(model, "3 seconds")
+      expect(stopped).toBe(true)
+    })
+  ))
 
-  // The server binds an ephemeral port, registers in the sandbox's portless registry and stt.url, and unregisters on exit.
-  const lookup = Effect.flatMap(Effect.service(Portless.Registry), (registry) => registry.lookup("stt")).pipe(
-    Effect.provide(Portless.registryLayer({ stateHome: sandbox.path("state"), runtimeDir: sandbox.path("runtime") }))
-  )
-  expect(Number(new URL(url).port)).toBeGreaterThan(0)
-  expect(await Effect.runPromise(lookup)).toEqual(Option.some(url))
-  await sandbox.stopServer()
-  expect(await Effect.runPromise(lookup)).toEqual(Option.none())
-  expect(existsSync(sandbox.path("runtime", "stt.url"))).toBe(false)
-})
+test("a client leaves a model another server owns alone", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { sandbox } = yield* openRouterServer({ text: "remote" })
+      const model = yield* fakeModel
+      const owner = yield* fakeModel
+      yield* writePidFile(sandbox, "phonon", model.pid, owner.pid)
+      yield* sandbox.startServer
+      const file = yield* sandbox.fixtureWav("hello.pcm")
+
+      // Both the server and this client's own exit run the model's cleanup; neither may touch the owner's model.
+      const transcribed = yield* sandbox.stt("transcribe", file)
+
+      expect(transcribed.stdout).toBe("remote\n")
+      const pidFileKept = yield* fs.exists(sandbox.path("runtime", "stt", "phonon.pid"))
+      expect(pidFileKept).toBe(true)
+      const running = yield* model.isRunning
+      expect(running).toBe(true)
+    })
+  ))
+
+test("preparing another provider releases the previous local model", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      yield* sandbox.sttOk("provider", "set", "qwen3-asr-1.7b")
+      const model = yield* fakeModel
+      yield* listeningSocket(sandbox.path("runtime", "stt", "qwen.sock"))
+      yield* writePidFile(sandbox, "qwen", model.pid, GONE)
+      const url = yield* sandbox.startServer
+
+      const qwen = yield* request(`${url}/v1/prepare`, { method: "POST" })
+      expect(qwen.status).toBe(200)
+      yield* sandbox.write("config/stt/config.json", '{"provider":"phonon-2.5-en"}')
+      const phonon = yield* request(`${url}/v1/prepare`, { method: "POST" })
+      expect(phonon.status).toBe(200)
+      const stopped = yield* exitsWithin(model, "3 seconds")
+      expect(stopped).toBe(true)
+    })
+  ))
+
+test("an adopted model is owned by the adopting server", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      // A model an earlier server left behind: listening on the socket, owned by a server that is gone.
+      const model = yield* fakeModel
+      yield* listeningSocket(sandbox.path("runtime", "stt", "phonon.sock"))
+      yield* writePidFile(sandbox, "phonon", model.pid, GONE)
+      const url = yield* sandbox.startServer
+
+      const prepared = yield* request(`${url}/v1/prepare`, { method: "POST" })
+      expect(prepared.status).toBe(200)
+      const adopted = yield* readPidFile(sandbox, "phonon")
+      expect(adopted.server).not.toBe(GONE)
+
+      // A command that only builds the layer and exits must leave the server's model alone.
+      yield* sandbox.sttOk("provider", "ls")
+      const running = yield* model.isRunning
+      expect(running).toBe(true)
+      const owned = yield* readPidFile(sandbox, "phonon")
+      expect(owned.server).not.toBe(GONE)
+    })
+  ))
+
+test("settings HTTP API lists and switches provider and mic, stops old local models, and rejects cross-origin/non-loopback requests", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const sandbox = yield* makeSandbox()
+      const url = yield* sandbox.startServer
+      const put = (path: string, json: object, headers: Readonly<Record<string, string>> = {}) => request(`${url}${path}`, { method: "PUT", json, headers })
+      const config = sandbox.readJson("config/stt/config.json")
+
+      const initial = yield* request(`${url}/v1/settings`)
+      expect(initial.status).toBe(200)
+      expect(initial.body).toMatchObject({ provider: "phonon-2.5-en", mic: "", switchingTo: null, switchError: null })
+
+      // Switching the mic persists to config.json and can be cleared back to default.
+      const setMic = yield* put("/v1/settings/mic", { mic: "alsa_input.usb-AT2040" })
+      expect(setMic.status).toBe(200)
+      expect(setMic.body).toMatchObject({ mic: "alsa_input.usb-AT2040" })
+      const withMic = yield* config
+      expect(withMic).toMatchObject({ mic: "alsa_input.usb-AT2040" })
+
+      const clearMic = yield* put("/v1/settings/mic", { mic: "" })
+      expect(clearMic.status).toBe(200)
+      expect(clearMic.body).toMatchObject({ mic: "" })
+      const cleared = yield* config
+      expect(cleared).toEqual({})
+
+      // Switching the provider prepares a local model, persists config.json, and stops previously running local models.
+      const setQwen = yield* put("/v1/settings/provider", { provider: "qwen3-asr-1.7b" })
+      expect(setQwen.status).toBe(200)
+      expect(setQwen.body).toMatchObject({ provider: "qwen3-asr-1.7b", switchingTo: null, switchError: null })
+      const uv = yield* sandbox.read("uv")
+      expect(uv).toContain("qwen.py --prepare")
+
+      // The CLI uses the running server for `stt provider ls` and `stt provider set`.
+      const cliSet = yield* sandbox.sttOk("provider", "set", "openrouter")
+      expect(cliSet.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
+      const afterCli = yield* request(`${url}/v1/settings`)
+      expect(afterCli.body).toMatchObject({ provider: "openrouter" })
+
+      // Invalid provider returns 400.
+      const invalid = yield* put("/v1/settings/provider", { provider: "not-a-provider" })
+      expect(invalid.status).toBe(400)
+
+      // Cross-origin and non-loopback Host requests are rejected with 403.
+      const crossOrigin = yield* put("/v1/settings/mic", { mic: "bad" }, { origin: "https://evil.example" })
+      expect(crossOrigin.status).toBe(403)
+      const rebind = yield* request(`${url}/v1/settings`, { headers: { host: "evil.example:4318" } })
+      expect(rebind.status).toBe(403)
+
+      // The server binds an ephemeral port, registers in the sandbox's portless registry and stt.url, and unregisters on exit.
+      const lookup = Effect.service(Portless.Registry).pipe(
+        Effect.flatMap((registry) => registry.lookup("stt")),
+        Effect.provide(sandbox.portless.layer)
+      )
+      expect(Number(new URL(url).port)).toBeGreaterThan(0)
+      const registered = yield* lookup
+      expect(registered).toEqual(Option.some(url))
+      yield* sandbox.stopServer
+      const unregistered = yield* lookup
+      expect(unregistered).toEqual(Option.none())
+      const urlFileKept = yield* fs.exists(sandbox.portless.urlPath("stt"))
+      expect(urlFileKept).toBe(false)
+    })
+  ))

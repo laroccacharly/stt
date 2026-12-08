@@ -1,10 +1,8 @@
-import { join } from "node:path"
-import { Duration, Effect, FileSystem, Option, Schedule, Schema, type Scope, Semaphore } from "effect"
+import { Array as Arr, Duration, Effect, FileSystem, Option, Schedule, Schema, type Scope, Semaphore, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { cacheDirectory, runtimeDirectory } from "../paths.ts"
+import { cacheDirectory, cachedScriptPath, localPidPath, localSocketPath, pythonScriptPath, runtimeDirectory } from "../paths.ts"
 import { exchange, isListening, NotListening } from "../phonon/socket.ts"
 
-const PYTHON_DIRECTORY = join(import.meta.dir, "..", "..", "python")
 // The very first start installs the dependencies and downloads the model.
 const START_TIMEOUT = Duration.minutes(10)
 const LOGS_HINT = "see `journalctl --user -u stt-server`"
@@ -34,8 +32,6 @@ export interface LocalModelApi<E> {
   readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, E>
 }
 
-export const localSocketPath = (id: string): string => join(runtimeDirectory(), `${id}.sock`)
-
 const alive = (id: number) => {
   try {
     process.kill(id, 0)
@@ -55,10 +51,13 @@ const terminate = (id: number) => {
   }
 }
 
+// Escaped and in quotes, so a reply with newlines or nothing at all shows as such.
+const quoted = Schema.encodeSync(Schema.fromJsonString(Schema.String))
+
 // The transcript in the server's JSON reply, or its error.
 export const parseLocalReply = <E>(reply: string, spec: Pick<LocalModelSpec, "id" | "label">, fail: (message: string) => E): Effect.Effect<string, E> =>
-  Schema.decodeEffect(Reply)(reply.trim()).pipe(
-    Effect.mapError(() => fail(`The ${spec.id} server sent an unexpected reply: ${JSON.stringify(reply)}`)),
+  Schema.decodeEffect(Reply)(Str.trim(reply)).pipe(
+    Effect.mapError(() => fail(`The ${spec.id} server sent an unexpected reply: ${quoted(reply)}`)),
     Effect.flatMap((parsed) => {
       if (parsed.error !== undefined) {
         return Effect.fail(fail(`${spec.label}: ${parsed.error}`))
@@ -66,7 +65,7 @@ export const parseLocalReply = <E>(reply: string, spec: Pick<LocalModelSpec, "id
       if (parsed.text === undefined) {
         return Effect.fail(fail(`The ${spec.id} server sent no transcript`))
       }
-      return Effect.succeed(parsed.text.trim())
+      return Effect.succeed(Str.trim(parsed.text))
     })
   )
 
@@ -79,13 +78,14 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const lock = yield* Semaphore.make(1)
   const socket = () => localSocketPath(spec.id)
-  const pidPath = join(runtimeDirectory(), `${spec.id}.pid`)
+  const pidPath = localPidPath(spec.id)
   const scripts = ["serve.py", ...(spec.extraScripts ?? []), spec.script]
   // The model's process group, whether this server started it or adopted it from an earlier one.
   let pid: number | null = null
 
   // Records who owns the model, so a command that merely exits leaves it alone.
-  const claim = (model: number) => fs.writeFileString(pidPath, JSON.stringify({ model, server: process.pid }))
+  const claim = (model: number) =>
+    Schema.encodeEffect(ModelPid)({ model, server: process.pid }).pipe(Effect.flatMap((text) => fs.writeFileString(pidPath, text)))
 
   // The model's pid when this process started it, or when the server that did is gone; another live
   // server's model is left alone, so a dictation exiting cannot stop the service's model.
@@ -124,14 +124,14 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
   const writeScripts = Effect.gen(function* () {
     yield* fs.makeDirectory(cacheDirectory(), { recursive: true })
     for (const name of scripts) {
-      const source = yield* fs.readFileString(join(PYTHON_DIRECTORY, name))
-      const target = join(cacheDirectory(), name)
+      const source = yield* fs.readFileString(pythonScriptPath(name))
+      const target = cachedScriptPath(name)
       const current = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => ""))
       if (current !== source) {
         yield* fs.writeFileString(target, source)
       }
     }
-    return join(cacheDirectory(), spec.script)
+    return cachedScriptPath(spec.script)
   }).pipe(Effect.mapError((cause) => fail(`could not write the ${spec.id} scripts: ${cause.message}`)))
 
   const runUv = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
@@ -139,7 +139,7 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
     const command = ChildProcess.make("uv", ["run", "--quiet", "--script", script, ...args], { stdin: "ignore", stdout: "inherit", stderr: "inherit" })
     const code = yield* spawner.exitCode(command).pipe(Effect.mapError((cause) => fail(`could not start uv; is it installed? (${cause.message})`)))
     if (code !== 0) {
-      return yield* Effect.fail(fail(`uv ${args.join(" ")} exited with ${code}`))
+      return yield* Effect.fail(fail(`uv ${Arr.join(args, " ")} exited with ${code}`))
     }
   })
 
@@ -190,15 +190,12 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
         SocketError: (error) => Effect.fail(fail(`The ${spec.id} server hung up: ${error.message}; ${LOGS_HINT}`)),
         NotListening: explainNotListening,
       }),
-      Effect.retry({ schedule: Schedule.spaced("100 millis"), while: (error) => error instanceof NotListening }),
+      Effect.retry({ schedule: Schedule.spaced("100 millis"), while: Schema.is(NotListening) }),
       Effect.timeoutOrElse({
         duration: START_TIMEOUT,
         orElse: () => Effect.fail(fail(`The ${spec.id} server did not start in time; ${LOGS_HINT}`)),
       }),
-      Effect.catchIf(
-        (error): error is NotListening => error instanceof NotListening,
-        (error) => Effect.fail(fail(error.message))
-      )
+      Effect.catchIf(Schema.is(NotListening), (error) => Effect.fail(fail(error.message)))
     )
     return yield* parseLocalReply(reply, spec, fail)
   })

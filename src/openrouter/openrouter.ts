@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { Config, Context, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect"
 import { type CredentialsError, Keyring, secret } from "effect-lib/credentials"
 import { FetchHttpClient, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { wav } from "../audio/pcm.ts"
@@ -9,7 +9,7 @@ const ORIGIN = "https://openrouter.ai"
 // Shared with every app that declares OPENROUTER_API_KEY, so one login is enough.
 export const ApiKey = secret("OPENROUTER_API_KEY", { label: "OpenRouter API key" })
 
-export class OpenRouterError extends Schema.TaggedError<OpenRouterError>()("OpenRouterError", {
+export class OpenRouterError extends Schema.TaggedError<OpenRouterError, { readonly brand: unique symbol }>()("OpenRouterError", {
   message: Schema.String,
 }) {}
 
@@ -20,11 +20,11 @@ const ErrorBody = Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ m
 const decodeTranscript = Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse) {
   if (response.status < 200 || response.status >= 300) {
     const text = yield* response.text
-    const message = Schema.decodeOption(ErrorBody)(text).pipe(Option.match({ onNone: () => text.slice(0, 500), onSome: (body) => body.error.message }))
+    const message = Schema.decodeOption(ErrorBody)(text).pipe(Option.match({ onNone: () => Str.takeLeft(text, 500), onSome: (body) => body.error.message }))
     return yield* new OpenRouterError({ message: `OpenRouter answered ${response.status}: ${message}` })
   }
   const transcript = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(Transcript)))
-  return transcript.text.trim()
+  return Str.trim(transcript.text)
 })
 
 // MAI-Transcribe 2 through OpenRouter; STT_OPENROUTER_URL points it at a test server.
@@ -36,12 +36,12 @@ export class OpenRouter extends Context.Service<
     // PCM at SAMPLE_RATE to text.
     readonly transcribe: (pcm: Uint8Array) => Effect.Effect<string, OpenRouterError | CredentialsError>
   }
->()("stt/openrouter/OpenRouter") {
-  static readonly layer: Layer.Layer<OpenRouter, never, Keyring> = Layer.effect(
+>()("stt/openrouter/openrouter") {
+  static readonly layer: Layer.Layer<OpenRouter, Config.ConfigError, Keyring> = Layer.effect(
     OpenRouter,
     Effect.gen(function* () {
       const keyring = yield* Keyring
-      const origin = process.env["STT_OPENROUTER_URL"] ?? ORIGIN
+      const origin = yield* Config.String("STT_OPENROUTER_URL").pipe(Config.withDefault(ORIGIN))
       const http = (yield* HttpClient.HttpClient).pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl(origin)))
       const model = PROVIDERS.openrouter.model
       // Read on every request, so a rotated key is picked up without a restart.
@@ -67,7 +67,7 @@ export class OpenRouter extends Context.Service<
         )
       })
 
-      return OpenRouter.of({ checkKey: Effect.asVoid(apiKey), transcribe })
+      return OpenRouter.of({ checkKey: apiKey.pipe(Effect.asVoid), transcribe })
     })
   ).pipe(Layer.provide(FetchHttpClient.layer))
 }

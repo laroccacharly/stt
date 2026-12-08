@@ -1,7 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { Cause, Effect, Option, Schema } from "effect"
+import { Array as Arr, Cause, Effect, FileSystem, Option, Path, Schema, type Scope, String as Str } from "effect"
 import { loopbackOnly } from "effect-lib/portless"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import type { ProviderName } from "../provider/provider.ts"
@@ -58,36 +55,43 @@ const answered = (effect: Effect.Effect<HttpServerResponse.HttpServerResponse, A
     Effect.catchCause((cause) => Effect.logError("transcription failed", Cause.pretty(cause)).pipe(Effect.as(failed({ message: "Transcription failed" }))))
   )
 
-const isMedia = (contentType: string) => ["audio/", "video/", "application/octet-stream"].some((prefix) => contentType.startsWith(prefix))
+const MEDIA_PREFIXES = ["audio/", "video/", "application/octet-stream"]
 
-// A private directory for one upload, removed with everything in it when the request ends.
-const requestDirectory = Effect.acquireRelease(
-  Effect.tryPromise({ try: () => mkdtemp(join(tmpdir(), "stt-request-")), catch: (cause) => ({ message: `could not store the upload: ${String(cause)}` }) }),
-  (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true }))
-)
+const isMedia = (contentType: string) => Arr.some(MEDIA_PREFIXES, (prefix) => Str.startsWith(prefix)(contentType))
 
-const transcribeRoute = (api: TranscriptionApi) =>
-  HttpRouter.route("POST", "/v1/transcribe", (request) => {
-    const contentType = request.headers["content-type"]?.toLowerCase() ?? ""
+const notStored = (cause: { readonly message: string }): ApiFailure => ({ message: `could not store the upload: ${cause.message}` })
+
+const transcribeRoute = (api: TranscriptionApi, fs: FileSystem.FileSystem, paths: Path.Path) => {
+  // The upload in a private directory, removed with everything in it when the request ends.
+  const storeUpload = Effect.fn("server.storeUpload")(function* (
+    request: HttpServerRequest.HttpServerRequest
+  ): Effect.fn.Return<{ readonly path: string; readonly size: number }, ApiFailure, Scope.Scope> {
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "stt-request-" }).pipe(Effect.mapError(notStored))
+    const path = paths.join(directory, "audio")
+    const web = yield* HttpServerRequest.toWeb(request).pipe(Effect.mapError((error) => ({ message: error.message })))
+    yield* Effect.tryPromise({ try: () => Bun.write(path, web), catch: (cause) => ({ message: `could not store the upload: ${String(cause)}` }) })
+    // Bun enforces maxRequestBodySize, so the body is already within the limit here.
+    const info = yield* fs.stat(path).pipe(Effect.mapError(notStored))
+    return { path, size: Number(info.size) }
+  })
+
+  return HttpRouter.route("POST", "/v1/transcribe", (request) => {
+    const contentType = Str.toLowerCase(request.headers["content-type"] ?? "")
     if (!isMedia(contentType)) {
       return Effect.succeed(json({ message: "Expected audio or video" }, 415))
     }
     return answered(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const path = join(yield* requestDirectory, "audio")
-          const web = yield* HttpServerRequest.toWeb(request).pipe(Effect.mapError((error) => ({ message: error.message })))
-          yield* Effect.tryPromise({ try: () => Bun.write(path, web), catch: (cause) => ({ message: `could not store the upload: ${String(cause)}` }) })
-          // Bun enforces maxRequestBodySize, so the body is already within the limit here.
-          const { size } = yield* Effect.promise(() => stat(path))
-          if (size === 0) {
-            return json({ message: "Recording is empty" }, 400)
-          }
-          return json(yield* api.transcribe(path))
-        })
-      )
+      Effect.gen(function* () {
+        const upload = yield* storeUpload(request)
+        if (upload.size === 0) {
+          return json({ message: "Recording is empty" }, 400)
+        }
+        const transcript = yield* api.transcribe(upload.path)
+        return json(transcript)
+      }).pipe(Effect.scoped)
     )
   })
+}
 
 const dictationRoutes = (dictation: DictationApi) => [
   HttpRouter.route("GET", "/v1/dictation", dictation.state.pipe(Effect.map((state) => json({ state })))),
@@ -137,36 +141,50 @@ const settingsRoutes = (settings: SettingsApi) => [
   ),
 ]
 
-const routes = (api: TranscriptionApi, dictation: Option.Option<DictationApi>, settings: Option.Option<SettingsApi>) => [
+const routes = (
+  api: TranscriptionApi,
+  dictation: Option.Option<DictationApi>,
+  settings: Option.Option<SettingsApi>,
+  fs: FileSystem.FileSystem,
+  paths: Path.Path
+) => [
   ...Option.match(dictation, { onNone: () => [], onSome: dictationRoutes }),
   ...Option.match(settings, { onNone: () => [], onSome: settingsRoutes }),
   HttpRouter.route("GET", "/health", Effect.succeed(json({ ok: true }))),
   HttpRouter.route("POST", "/v1/prepare", answered(api.prepare.pipe(Effect.as(json({}))))),
-  transcribeRoute(api),
+  transcribeRoute(api, fs, paths),
   HttpRouter.route("*", "*", Effect.succeed(json({ message: "Not found" }, 404))),
 ]
 
-// The transcription API on 127.0.0.1; `stop` closes the listener and the router's runtime.
-export const startServer = (
+export interface RunningServer {
+  readonly url: URL
+}
+
+// The transcription API on 127.0.0.1 until the scope closes, which closes the listener and the router's runtime.
+export const startServer = Effect.fn("server.start")(function* (
   api: TranscriptionApi,
   port = 0,
   dictation: Option.Option<DictationApi> = Option.none(),
   settings: Option.Option<SettingsApi> = Option.none()
-) => {
-  const http = HttpRouter.toWebHandler(HttpRouter.addAll(routes(api, dictation, settings)), { disableLogger: true })
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port,
-    maxRequestBodySize: MAX_BYTES,
-    // A long file or a cold model load keeps a request silent for minutes; Bun would close it after 10 s.
-    idleTimeout: 0,
-    fetch: (request) => http.handler(request),
-  })
-  return {
-    url: server.url,
-    stop: async () => {
-      await server.stop(true)
-      await http.dispose()
-    },
-  }
-}
+): Effect.fn.Return<RunningServer, never, FileSystem.FileSystem | Path.Path | Scope.Scope> {
+  const fs = yield* FileSystem.FileSystem
+  const paths = yield* Path.Path
+  const http = yield* Effect.acquireRelease(
+    Effect.sync(() => HttpRouter.toWebHandler(HttpRouter.addAll(routes(api, dictation, settings, fs, paths)), { disableLogger: true })),
+    (handler) => Effect.promise(() => handler.dispose())
+  )
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        hostname: "127.0.0.1",
+        port,
+        maxRequestBodySize: MAX_BYTES,
+        // A long file or a cold model load keeps a request silent for minutes; Bun would close it after 10 s.
+        idleTimeout: 0,
+        fetch: (request) => http.handler(request),
+      })
+    ),
+    (running) => Effect.promise(() => running.stop(true))
+  )
+  return { url: server.url }
+})

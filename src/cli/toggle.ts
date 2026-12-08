@@ -1,33 +1,11 @@
 // What End runs: asks stt-server to start or stop the dictation. It imports nothing heavy, so the key press costs one request.
 import { spawn } from "node:child_process"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { readServiceUrl } from "effect-lib/portless/url"
+import { SERVER_URL_ENV, SERVICE_NAME } from "../../client/constants.ts"
 import { NOTIFICATION_ID } from "../desktop/notification-id.ts"
 
-const nonEmpty = (value: string): string | null => {
-  if (value === "") {
-    return null
-  }
-  return value
-}
-
-const fromEnv = (name: string): string | null => nonEmpty(process.env[name] ?? "")
-
-// What stt-server wrote to $XDG_RUNTIME_DIR/stt.url when it started; read directly, since End must not wait for SQLite or Effect.
-const readUrlFile = (): string | null => {
-  const runtimeDir = fromEnv("XDG_RUNTIME_DIR")
-  if (runtimeDir === null) {
-    return null
-  }
-  try {
-    return nonEmpty(readFileSync(join(runtimeDir, "stt.url"), "utf8").trim())
-  } catch {
-    return null
-  }
-}
-
-// STT_SERVER_URL wins, like in the client.
-const serverUrl = (): string | null => fromEnv("STT_SERVER_URL") ?? readUrlFile()
+// STT_SERVER_URL wins, like in the client; effect-lib/portless/url loads no Effect, so End does not wait for it.
+const serverUrl = (): string | null => readServiceUrl(SERVICE_NAME, { overrideEnv: SERVER_URL_ENV })
 
 // Notifies and prints a failure: End has no terminal. Resolves once notify-send is done, so the notification is not lost.
 const failed = (message: string): Promise<number> => {

@@ -2,11 +2,11 @@ import { createConnection } from "node:net"
 import { Effect, Schema } from "effect"
 
 // The server is not listening yet: it is loading, or not running.
-export class NotListening extends Schema.TaggedError<NotListening>()("NotListening", {
+export class NotListening extends Schema.TaggedError<NotListening, { readonly brand: unique symbol }>()("NotListening", {
   message: Schema.String,
 }) {}
 
-export class SocketError extends Schema.TaggedError<SocketError>()("SocketError", {
+export class SocketError extends Schema.TaggedError<SocketError, { readonly brand: unique symbol }>()("SocketError", {
   message: Schema.String,
 }) {}
 

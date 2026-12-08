@@ -1,29 +1,25 @@
 import { Database } from "bun:sqlite"
-import { mkdirSync, readdirSync, readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Array as Arr, Context, Effect, FileSystem, Layer, Order, Path, Schema, String as Str } from "effect"
 import { Ffmpeg, type FfmpegError } from "../audio/ffmpeg.ts"
-import { historyPath } from "../paths.ts"
+import { historyPath, migrationsDirectory } from "../paths.ts"
 
-export class HistoryError extends Schema.TaggedError<HistoryError>()("HistoryError", {
+export class HistoryError extends Schema.TaggedError<HistoryError, { readonly brand: unique symbol }>()("HistoryError", {
   message: Schema.String,
 }) {}
 
-const MIGRATIONS_DIRECTORY = join(import.meta.dir, "..", "..", "migrations")
-
 // Schema migrations, oldest first. A database's user_version is how many it has applied, so only add new files.
-const migrations = () =>
-  readdirSync(MIGRATIONS_DIRECTORY)
-    .filter((name) => name.endsWith(".sql"))
-    .toSorted()
-    .map((name) => readFileSync(join(MIGRATIONS_DIRECTORY, name), "utf8"))
+const readMigrations = Effect.fnUntraced(function* (fs: FileSystem.FileSystem, path: Path.Path) {
+  const names = yield* fs.readDirectory(migrationsDirectory)
+  const ordered = Arr.sort(Arr.filter(names, Str.endsWith(".sql")), Order.String)
+  return yield* Effect.forEach(ordered, (name) => fs.readFileString(path.join(migrationsDirectory, name)))
+})
 
 const UserVersion = Schema.Struct({ user_version: Schema.Int })
 
 // Applies each pending migration in its own transaction with the user_version bump, so a failure leaves the last good version.
-const migrate = (database: Database) => {
+const migrate = (database: Database, migrations: ReadonlyArray<string>) => {
   const applied = Schema.decodeUnknownSync(UserVersion)(database.query("PRAGMA user_version").get()).user_version
-  migrations().forEach((sql, index) => {
+  Arr.forEach(migrations, (sql, index) => {
     const version = index + 1
     if (version <= applied) return
     database.transaction(() => {
@@ -61,24 +57,31 @@ export class History extends Context.Service<
     // The most recent dictations, newest first.
     readonly recent: (limit: number) => Effect.Effect<ReadonlyArray<Entry>, HistoryError>
   }
->()("stt/history/History") {
+>()("stt/history/history") {
   static readonly layer = Layer.effect(
     History,
     Effect.gen(function* () {
       const ffmpeg = yield* Ffmpeg
+      const fs = yield* FileSystem.FileSystem
+      const paths = yield* Path.Path
       const path = historyPath()
       const failed = (action: string, reason: string) => new HistoryError({ message: `could not ${action} ${path}: ${reason}` })
-      // Opened on first use, so commands that never touch the history never create it.
-      const database = yield* Effect.cached(
+      const open = (migrations: ReadonlyArray<string>) =>
         Effect.try({
           try: () => {
-            mkdirSync(dirname(path), { recursive: true })
             const opened = new Database(path, { create: true, strict: true })
-            migrate(opened)
+            migrate(opened, migrations)
             return opened
           },
           catch: (cause) => failed("open", String(cause)),
         })
+      // Opened on first use, so commands that never touch the history never create it.
+      const database = yield* Effect.cached(
+        Effect.gen(function* () {
+          yield* fs.makeDirectory(paths.dirname(path), { recursive: true })
+          const migrations = yield* readMigrations(fs, paths)
+          return yield* open(migrations)
+        }).pipe(Effect.mapError((error) => failed("open", error.message)))
       )
 
       const save = Effect.fn("History.save")(function* (dictation: Dictation): Effect.fn.Return<void, HistoryError | FfmpegError> {

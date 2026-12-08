@@ -5,6 +5,7 @@ import * as FileLogger from "effect-lib/logger"
 import { pluginCommand } from "effect-lib/omarchy-plugin"
 import * as Portless from "effect-lib/portless"
 import { Command } from "effect/cli"
+import { FetchHttpClient } from "effect/http"
 import { SttClient } from "../../client/index.ts"
 import packageJson from "../../package.json" with { type: "json" }
 import { Ffmpeg } from "../audio/ffmpeg.ts"
@@ -65,7 +66,7 @@ const AppLive = Layer.mergeAll(
 ).pipe(
   Layer.provideMerge(History.layer.pipe(Layer.provide(Ffmpeg.layer))),
   Layer.provideMerge(secrets.layer(Credentials.bunKeyring())),
-  Layer.provideMerge(BunServices.layer)
+  Layer.provideMerge(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))
 )
 
 FileLogger.runMain(Command.run(stt, { version: packageJson.version }), { logger: { name: "stt" }, services: AppLive })

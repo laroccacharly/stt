@@ -1,4 +1,4 @@
-import { Clock, Deferred, Effect, Exit, Fiber, type FileSystem, Option, Schema, Scope, Stream } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, type FileSystem, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Overlay, layer as overlayLayer } from "overlay"
 import { Microphone } from "../audio/microphone.ts"
 import { concatenate, level } from "../audio/pcm.ts"
@@ -59,10 +59,11 @@ export const dictate = Effect.fn("dictation.dictate")(function* <E extends { rea
   display: Option.Option<string>,
   transcriber: DictationTranscriber<E, R>
 ): Effect.fn.Return<void, never, R | Microphone | Notifier | Paster | History | FileSystem.FileSystem> {
-  const overlay = overlayLayer(Option.match(display, { onNone: () => ({}), onSome: (name) => ({ display: name }) }))
   yield* Effect.gen(function* () {
+    // On the session that pressed End, shown until the dictation's scope closes.
+    const overlay = yield* Layer.build(overlayLayer(Option.match(display, { onNone: () => ({}), onSome: (name) => ({ display: name }) })))
     // Alongside the recording, so the model loads while you speak; a missing key interrupts the recording at once.
-    const [, pcm] = yield* Effect.all([transcriber.prepare, recordUntil(stop)], { concurrency: 2 })
+    const [, pcm] = yield* Effect.all([transcriber.prepare, recordUntil(stop).pipe(Effect.provideContext(overlay))], { concurrency: 2 })
     const started = yield* Clock.currentTimeMillis
     const result = yield* transcriber.transcribe(pcm)
     const transcriptionMs = (yield* Clock.currentTimeMillis) - started
@@ -73,7 +74,7 @@ export const dictate = Effect.fn("dictation.dictate")(function* <E extends { rea
     yield* history
       .save({ provider: result.provider, model: result.model, pcm, transcript: result.text, transcriptionMs })
       .pipe(Effect.catch((error) => notifier.notify("STT history failed", error.message, 4000)))
-  }).pipe(notifyingErrors, Effect.scoped, Effect.provide(overlay), Effect.ignore)
+  }).pipe(notifyingErrors, Effect.scoped, Effect.ignore)
 })
 
 // The one dictation End controls, run in the background of `scope` so it outlives the request that started it.
@@ -87,37 +88,38 @@ export const makeDictations = Effect.fnUntraced(function* <R>(
   let running: Option.Option<Fiber.Fiber<void>> = Option.none()
 
   // Starts a dictation, or stops the recording so it is transcribed; pressing End while transcribing does nothing.
-  const toggle = (display: Option.Option<string>): Effect.Effect<DictationState> =>
-    Effect.suspend(() => {
-      if (state === "recording") {
-        state = "transcribing"
-        return Deferred.done(stop, Exit.void).pipe(Effect.as(state))
-      }
-      if (state === "transcribing") {
-        return Effect.succeed(state)
-      }
-      state = "recording"
-      stop = Deferred.makeUnsafe<void>()
-      return session(Deferred.await(stop), display).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            state = "idle"
-            running = Option.none()
-          })
-        ),
-        Effect.provide(context),
-        Effect.forkIn(scope),
-        Effect.map((fiber) => {
-          running = Option.some(fiber)
-          return state
+  const toggle = Effect.fn("dictation.toggle")(function* (display: Option.Option<string>): Effect.fn.Return<DictationState> {
+    if (state === "recording") {
+      state = "transcribing"
+      yield* Deferred.done(stop, Exit.void)
+      return state
+    }
+    if (state === "transcribing") {
+      return state
+    }
+    state = "recording"
+    stop = Deferred.makeUnsafe<void>()
+    const fiber = yield* session(Deferred.await(stop), display).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          state = "idle"
+          running = Option.none()
         })
-      )
-    })
+      ),
+      Effect.provide(context),
+      Effect.forkIn(scope)
+    )
+    running = Option.some(fiber)
+    return state
+  })
 
   // Drops the dictation without transcribing, pasting or saving it; resolves once the overlay is gone.
-  const cancel: Effect.Effect<DictationState> = Effect.suspend(() =>
-    Option.match(running, { onNone: () => Effect.void, onSome: Fiber.interrupt }).pipe(Effect.map(() => state))
-  )
+  const cancel = Effect.gen(function* () {
+    if (Option.isSome(running)) {
+      yield* Fiber.interrupt(running.value)
+    }
+    return state
+  })
 
   return { toggle, cancel, state: Effect.sync(() => state) }
 })

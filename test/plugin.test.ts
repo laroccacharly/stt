@@ -1,8 +1,9 @@
 // The Omarchy widget's settings parsing and PipeWire mic choices (plugin/Model.js), loaded the way QML imports it: a plain script.
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { createContext, runInContext } from "node:vm"
+import { FileSystem, Schema } from "effect"
+import { runTest } from "./harness.ts"
+import { MODEL_JS } from "./paths.ts"
 
 interface Node {
   readonly name: string
@@ -37,9 +38,10 @@ interface Model {
   currentProvider(providers: ReadonlyArray<Provider>): Provider | null
 }
 
+const source = await runTest(FileSystem.FileSystem.use((fs) => fs.readFileString(MODEL_JS)))
 const context = {}
 createContext(context)
-runInContext(readFileSync(join(import.meta.dir, "..", "plugin", "Model.js"), "utf8"), context)
+runInContext(source, context)
 const model: Model = runInContext("({ normalizeServerUrl, micChoices, selection, parseSettings, currentProvider })", context)
 
 const WEBCAM = "alsa_input.usb-046d_C922_Pro_Stream_Webcam_AB12-02.analog-stereo"
@@ -55,7 +57,9 @@ const nodes: ReadonlyArray<Node> = [
 const choices = model.micChoices(nodes)
 
 // The VM context's objects come from another realm, so they are copied before comparing.
-const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+const plain = <T>(value: T): T => structuredClone(value)
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
 test("the plugged-in mics are the choices, the speaker and streams are not", () => {
   expect(plain(choices)).toEqual([
@@ -84,7 +88,7 @@ test("the selection is the configured mic, the default source without one, and f
 
 test("parseSettings decodes stt-server's /v1/settings response and rejects invalid payloads", () => {
   const parsed = model.parseSettings(
-    JSON.stringify({
+    encodeJson({
       provider: "openrouter",
       providers: [
         { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },

@@ -3,7 +3,7 @@ import { Argument, Command } from "effect/cli"
 import { SttClient } from "../../../client/index.ts"
 import { toggle } from "../toggle.ts"
 
-class ReadFileError extends Schema.TaggedError<ReadFileError>()("ReadFileError", {
+class ReadFileError extends Schema.TaggedError<ReadFileError, { readonly brand: unique symbol }>()("ReadFileError", {
   message: Schema.String,
 }) {}
 

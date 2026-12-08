@@ -8,7 +8,7 @@ export class Notifier extends Context.Service<
   {
     readonly notify: (summary: string, body: string, timeoutMs?: number) => Effect.Effect<void>
   }
->()("stt/desktop/Notifier") {
+>()("stt/desktop/notifier") {
   static readonly layer = Layer.effect(
     Notifier,
     Effect.gen(function* () {

@@ -1,8 +1,8 @@
-import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { SAMPLE_RATE } from "./pcm.ts"
 
-export class FfmpegError extends Schema.TaggedError<FfmpegError>()("FfmpegError", {
+export class FfmpegError extends Schema.TaggedError<FfmpegError, { readonly brand: unique symbol }>()("FfmpegError", {
   message: Schema.String,
 }) {}
 
@@ -28,7 +28,7 @@ export class Ffmpeg extends Context.Service<
     // Lossless FLAC of PCM at SAMPLE_RATE, for the history.
     readonly encodeFlac: (pcm: Uint8Array) => Effect.Effect<Uint8Array, FfmpegError>
   }
->()("stt/audio/Ffmpeg") {
+>()("stt/audio/ffmpeg") {
   static readonly layer = Layer.effect(
     Ffmpeg,
     Effect.gen(function* () {
@@ -36,16 +36,17 @@ export class Ffmpeg extends Context.Service<
 
       const run = Effect.fnUntraced(function* (what: string, args: ReadonlyArray<string>, stdin: ChildProcess.CommandInput) {
         const command = ChildProcess.make("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args], { stdin, stdout: "pipe", stderr: "pipe" })
-        const [stdout, stderr, code] = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const handle = yield* spawner.spawn(command)
-            return yield* Effect.all([collectBytes(handle.stdout), Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode], {
-              concurrency: "unbounded",
-            })
+        const [stdout, stderr, code] = yield* Effect.gen(function* () {
+          const handle = yield* spawner.spawn(command)
+          return yield* Effect.all([collectBytes(handle.stdout), Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode], {
+            concurrency: "unbounded",
           })
-        ).pipe(Effect.mapError((cause) => new FfmpegError({ message: `could not run ffmpeg to ${what}; is it installed? (${cause.message})` })))
+        }).pipe(
+          Effect.scoped,
+          Effect.mapError((cause) => new FfmpegError({ message: `could not run ffmpeg to ${what}; is it installed? (${cause.message})` }))
+        )
         if (code !== 0) {
-          return yield* new FfmpegError({ message: `ffmpeg could not ${what}: ${stderr.trim() || `exit code ${code}`}` })
+          return yield* new FfmpegError({ message: `ffmpeg could not ${what}: ${Str.trim(stderr) || `exit code ${code}`}` })
         }
         return stdout
       })

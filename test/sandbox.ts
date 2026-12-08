@@ -1,10 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { Array as Arr, Config, Duration, Effect, Exit, FileSystem, Option, Path, Record as Rec, Schedule, Schema, Scope, Stream } from "effect"
+import { testRegistry, type TestRegistry } from "effect-lib/portless/testing"
+import type { HttpClient } from "effect/http"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { SERVICE_NAME } from "../client/constants.ts"
+import { request } from "./harness.ts"
+import { CLI, fixture } from "./paths.ts"
 
-export const CLI = join(import.meta.dir, "..", "src", "cli", "index.ts")
-export const FIXTURES = join(import.meta.dir, "fixtures")
 export const KEY = "test-key"
+
+const DICTATION_TIMEOUT = Duration.seconds(8)
 
 // Endless 100 ms chunks of a quiet square wave, like a real microphone.
 const MICROPHONE = String.raw`while :; do printf '\x00\x10\x00\xf0%.0s' $(seq 800); sleep 0.1; done`
@@ -26,139 +30,182 @@ export interface Run {
   readonly stderr: string
 }
 
-// An isolated home: private XDG directories, and fake tools first on PATH.
-export class Sandbox {
-  readonly dir = mkdtempSync(join(tmpdir(), "stt-test-"))
-  readonly bin = join(this.dir, "bin")
-  readonly env: Record<string, string>
-  serverUrl = ""
-  private server: ReturnType<typeof Bun.spawn> | null = null
+const DictationReply = Schema.Struct({ state: Schema.String })
 
-  constructor(extraEnv: Readonly<Record<string, string>> = {}) {
-    mkdirSync(this.bin)
-    for (const [name, body] of Object.entries(FAKES)) {
-      this.script(name, body)
-    }
-    for (const directory of ["runtime/stt", "config", "data", "cache", "state", "home/.config/hypr"]) {
-      mkdirSync(join(this.dir, directory), { recursive: true })
-    }
-    const { WAYLAND_DISPLAY: _wayland, STT_SERVER_URL: _serverUrl, ...inherited } = process.env
-    this.env = {
-      ...Object.fromEntries(Object.entries(inherited).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-      PATH: `${this.bin}:${process.env["PATH"] ?? ""}`,
-      HOME: join(this.dir, "home"),
-      XDG_RUNTIME_DIR: join(this.dir, "runtime"),
-      XDG_CONFIG_HOME: join(this.dir, "config"),
-      XDG_DATA_HOME: join(this.dir, "data"),
-      XDG_CACHE_HOME: join(this.dir, "cache"),
-      XDG_STATE_HOME: join(this.dir, "state"),
-      STT_TYPED: join(this.dir, "typed"),
-      STT_NOTIFIED: join(this.dir, "notified"),
-      STT_SYSTEMCTL: join(this.dir, "systemctl"),
-      STT_UV: join(this.dir, "uv"),
-      OPENROUTER_API_KEY: KEY,
-      ...extraEnv,
-    }
-  }
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
 
-  script(name: string, body: string): void {
-    const path = join(this.bin, name)
-    writeFileSync(path, `#!/bin/sh\n${body}\n`)
-    chmodSync(path, 0o755)
-  }
+// Added to the environment the CLI inherits; an empty variable counts as unset.
+export type Env = Readonly<Record<string, string>>
 
-  path(...parts: ReadonlyArray<string>): string {
-    return join(this.dir, ...parts)
-  }
-
-  read(name: string): string {
-    const path = this.path(name)
-    if (!existsSync(path)) {
-      return ""
-    }
-    return readFileSync(path, "utf8")
-  }
-
-  // The URL the server wrote to stt.url once it answers, as clients find it.
-  private async probeServer(): Promise<string | null> {
-    const urlFile = this.path("runtime", "stt.url")
-    if (!existsSync(urlFile)) {
-      return null
-    }
-    const url = readFileSync(urlFile, "utf8").trim()
-    try {
-      await fetch(url)
-      return url
-    } catch {
-      return null
-    }
-  }
-
-  async startServer(): Promise<string> {
-    this.server = Bun.spawn(["bun", CLI, "serve"], { env: this.env, stdout: "ignore", stderr: "ignore" })
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const url = await this.probeServer()
-      if (url !== null) {
-        this.serverUrl = url
-        return url
-      }
-      await Bun.sleep(50)
-    }
-    throw new Error("stt server did not start")
-  }
-
-  async stopServer(): Promise<void> {
-    if (this.server === null) return
-    this.server.kill()
-    await this.server.exited
-    this.server = null
-  }
-
-  async stt(...args: ReadonlyArray<string>): Promise<Run> {
-    const child = Bun.spawn(["bun", CLI, ...args], { env: this.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-    return { code, stdout, stderr }
-  }
-
+// An isolated home: private XDG directories, its own portless registry, and fake tools first on PATH.
+export interface Sandbox {
+  readonly dir: string
+  readonly bin: string
+  readonly portless: TestRegistry
+  readonly path: (...parts: ReadonlyArray<string>) => string
+  // Replaces a fake tool with a shell script.
+  readonly script: (name: string, body: string) => Effect.Effect<void>
+  // A file in the sandbox, empty when it does not exist.
+  readonly read: (name: string) => Effect.Effect<string>
+  readonly write: (name: string, content: string) => Effect.Effect<void>
+  // A JSON file in the sandbox, parsed.
+  readonly readJson: (name: string) => Effect.Effect<Schema.Json>
+  // A WAV of the raw PCM fixture, written to `<fixture>.wav` in the sandbox; returns its path.
+  readonly fixtureWav: (fixture: string) => Effect.Effect<string>
+  readonly stt: (...args: ReadonlyArray<string>) => Effect.Effect<Run>
+  // Runs the CLI and dies with its stderr unless it exits 0.
+  readonly sttOk: (...args: ReadonlyArray<string>) => Effect.Effect<Run>
+  // Starts `stt serve` and returns the URL it registered at.
+  readonly startServer: Effect.Effect<string>
+  readonly stopServer: Effect.Effect<void>
+  readonly serverUrl: () => string
   // What the server's dictation is doing: idle, recording or transcribing.
-  async dictationState(): Promise<string> {
-    const response = await fetch(new URL("/v1/dictation", this.serverUrl))
-    const { state } = (await response.json()) as { state: string }
-    return state
-  }
-
+  readonly dictationState: Effect.Effect<string, never, HttpClient.HttpClient>
   // Starts a dictation, lets it record for `ms`, stops it and waits until it is transcribed, pasted and saved.
-  async dictate(ms = 400): Promise<void> {
-    const started = await this.stt("toggle")
-    if (started.code !== 0) {
-      throw new Error(`toggle failed: ${started.stderr}`)
-    }
-    await Bun.sleep(ms)
-    await this.stt("toggle")
-    await this.dictationDone()
-  }
-
-  async dictationDone(timeoutMs = 8000): Promise<void> {
-    const deadline = Date.now() + timeoutMs
-    while ((await this.dictationState()) !== "idle") {
-      if (Date.now() > deadline) {
-        throw new Error("the dictation did not finish")
-      }
-      await Bun.sleep(25)
-    }
-  }
-
-  [Symbol.dispose](): void {
-    this.server?.kill()
-    rmSync(this.dir, { recursive: true, force: true })
-  }
+  readonly dictate: (ms?: number) => Effect.Effect<void, never, HttpClient.HttpClient>
+  readonly dictationDone: Effect.Effect<void, never, HttpClient.HttpClient>
 }
+
+// Runs `command` to the end, with its output.
+const runToEnd = Effect.fn("sandbox.runToEnd")(function* (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"], command: ChildProcess.Command) {
+  const handle = yield* spawner.spawn(command)
+  const [stdout, stderr, code] = yield* Effect.all(
+    [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode],
+    { concurrency: "unbounded" }
+  )
+  const run: Run = { code, stdout, stderr }
+  return run
+}, Effect.scoped)
+
+export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = {}) {
+  const fs = yield* FileSystem.FileSystem
+  const paths = yield* Path.Path
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const scope = yield* Scope.Scope
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "stt-test-" })
+  const path = (...parts: ReadonlyArray<string>) => paths.join(dir, ...parts)
+  const bin = path("bin")
+  const portless = testRegistry(dir)
+  const inheritedPath = yield* Config.String("PATH").pipe(Config.withDefault(""))
+  const env: Env = {
+    // A real session's display and server must not leak in.
+    WAYLAND_DISPLAY: "",
+    STT_SERVER_URL: "",
+    PATH: `${bin}:${inheritedPath}`,
+    HOME: path("home"),
+    ...portless.env,
+    XDG_CONFIG_HOME: path("config"),
+    XDG_DATA_HOME: path("data"),
+    XDG_CACHE_HOME: path("cache"),
+    STT_TYPED: path("typed"),
+    STT_NOTIFIED: path("notified"),
+    STT_SYSTEMCTL: path("systemctl"),
+    STT_UV: path("uv"),
+    OPENROUTER_API_KEY: KEY,
+    ...extraEnv,
+  }
+
+  const script = (name: string, body: string) =>
+    fs.writeFileString(paths.join(bin, name), `#!/bin/sh\n${body}\n`).pipe(Effect.andThen(fs.chmod(paths.join(bin, name), 0o755)), Effect.orDie)
+
+  yield* Effect.forEach(["bin", "runtime/stt", "config", "data", "cache", "home/.config/hypr"], (directory) =>
+    fs.makeDirectory(path(directory), { recursive: true })
+  )
+  yield* Effect.forEach(Rec.toEntries(FAKES), ([name, body]) => script(name, body))
+
+  const cli = (args: ReadonlyArray<string>) => ChildProcess.make("bun", [CLI, ...args], { env, extendEnv: true, stdin: "ignore" })
+  const stt = (...args: ReadonlyArray<string>) => runToEnd(spawner, cli(args)).pipe(Effect.orDie)
+
+  const sttOk = Effect.fn("sandbox.sttOk")(function* (...args: ReadonlyArray<string>) {
+    const run = yield* stt(...args)
+    if (run.code !== 0) {
+      return yield* Effect.die(`stt ${Arr.join(args, " ")} exited with ${run.code}: ${run.stderr}`)
+    }
+    return run
+  })
+
+  let server: Option.Option<Scope.Closeable> = Option.none()
+  let serverUrl = ""
+
+  const stopServer = Effect.gen(function* () {
+    if (Option.isSome(server)) {
+      yield* Scope.close(server.value, Exit.void)
+      server = Option.none()
+    }
+  })
+  yield* Scope.addFinalizer(scope, stopServer)
+
+  const startServer = Effect.gen(function* () {
+    const serverScope = yield* Scope.make()
+    server = Option.some(serverScope)
+    yield* spawner
+      .spawn(ChildProcess.make("bun", [CLI, "serve"], { env, extendEnv: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" }))
+      .pipe(Scope.provide(serverScope))
+    serverUrl = yield* portless.waitForService(SERVICE_NAME)
+    return serverUrl
+  }).pipe(Effect.orDie)
+
+  const dictationState = Effect.gen(function* () {
+    const reply = yield* request(new URL("/v1/dictation", serverUrl).href)
+    const decoded = yield* Schema.decodeUnknownEffect(DictationReply)(reply.body)
+    return decoded.state
+  }).pipe(Effect.orDie)
+
+  const dictationDone = dictationState.pipe(
+    Effect.repeat({ schedule: Schedule.spaced("25 millis"), until: (state) => state === "idle" }),
+    Effect.timeoutOrElse({ duration: DICTATION_TIMEOUT, orElse: () => Effect.die("the dictation did not finish") }),
+    Effect.asVoid
+  )
+
+  const dictate = Effect.fn("sandbox.dictate")(function* (ms: number = 400) {
+    yield* sttOk("toggle")
+    yield* Effect.sleep(Duration.millis(ms))
+    yield* stt("toggle")
+    yield* dictationDone
+  })
+
+  const read = (name: string) => fs.readFileString(path(name)).pipe(Effect.orElseSucceed(() => ""))
+
+  const fixtureWav = Effect.fn("sandbox.fixtureWav")(function* (name: string) {
+    const target = path(`${name}.wav`)
+    const convert = ChildProcess.make("ffmpeg", ["-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", fixture(name), target], {
+      stdin: "ignore",
+    })
+    const code = yield* spawner.exitCode(convert)
+    if (code !== 0) {
+      return yield* Effect.die(`ffmpeg could not convert ${name}`)
+    }
+    return target
+  }, Effect.orDie)
+
+  const sandbox: Sandbox = {
+    dir,
+    bin,
+    portless,
+    path,
+    script,
+    read,
+    readJson: (name) => read(name).pipe(Effect.flatMap(decodeJson), Effect.orDie),
+    fixtureWav,
+    write: (name, content) => fs.writeFileString(path(name), content).pipe(Effect.orDie),
+    stt,
+    sttOk,
+    startServer,
+    stopServer,
+    serverUrl: () => serverUrl,
+    dictationState,
+    dictate,
+    dictationDone,
+  }
+  return sandbox
+})
 
 // What stt posts to OpenRouter.
-export interface TranscriptionBody {
-  readonly model: string
-  readonly input_audio: { readonly data: string; readonly format: string }
-}
+export const TranscriptionBody = Schema.Struct({
+  model: Schema.String,
+  input_audio: Schema.Struct({ data: Schema.String, format: Schema.String }),
+})
+export type TranscriptionBody = typeof TranscriptionBody.Type
 
 export interface Request {
   readonly path: string
@@ -166,15 +213,22 @@ export interface Request {
   readonly body: TranscriptionBody
 }
 
-// A fake OpenRouter that answers every request with `status` and `reply`, recording what it was sent.
+const decodeBody = Schema.decodeUnknownSync(TranscriptionBody)
+
+// A fake OpenRouter that answers every request with `status` and `reply`, recording what it was sent, until the scope closes.
 export const fakeOpenRouter = (status: number, reply: object) => {
   const requests: Request[] = []
-  const server = Bun.serve({
-    port: 0,
-    fetch: async (request) => {
-      requests.push({ path: new URL(request.url).pathname, headers: request.headers, body: (await request.json()) as TranscriptionBody })
-      return Response.json(reply, { status })
-    },
-  })
-  return { url: server.url.origin, requests, [Symbol.dispose]: () => void server.stop(true) }
+  return Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        port: 0,
+        fetch: (incoming) =>
+          incoming.json().then((body) => {
+            requests.push({ path: new URL(incoming.url).pathname, headers: incoming.headers, body: decodeBody(body) })
+            return Response.json(reply, { status })
+          }),
+      })
+    ),
+    (server) => Effect.promise(() => server.stop(true))
+  ).pipe(Effect.map((server) => ({ url: server.url.origin, requests })))
 }

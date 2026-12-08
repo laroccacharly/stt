@@ -1,7 +1,7 @@
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
-export class PasteError extends Schema.TaggedError<PasteError>()("PasteError", {
+export class PasteError extends Schema.TaggedError<PasteError, { readonly brand: unique symbol }>()("PasteError", {
   message: Schema.String,
 }) {}
 
@@ -15,21 +15,22 @@ export class Paster extends Context.Service<
     // `display` is the Wayland socket of the session to paste into, when it is not this process's own.
     readonly paste: (text: string, display: Option.Option<string>) => Effect.Effect<void, PasteError>
   }
->()("stt/desktop/Paster") {
+>()("stt/desktop/paster") {
   static readonly layer = Layer.effect(
     Paster,
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
       const run = Effect.fnUntraced(function* (command: ChildProcess.Command, name: string) {
-        const [stderr, code] = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const handle = yield* spawner.spawn(command)
-            return yield* Effect.all([Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode], { concurrency: "unbounded" })
-          })
-        ).pipe(Effect.mapError((cause) => new PasteError({ message: `could not run ${name}: ${cause.message}` })))
+        const [stderr, code] = yield* Effect.gen(function* () {
+          const handle = yield* spawner.spawn(command)
+          return yield* Effect.all([Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode], { concurrency: "unbounded" })
+        }).pipe(
+          Effect.scoped,
+          Effect.mapError((cause) => new PasteError({ message: `could not run ${name}: ${cause.message}` }))
+        )
         if (code !== 0) {
-          return yield* new PasteError({ message: stderr.trim() || `${name} failed; check the focused window` })
+          return yield* new PasteError({ message: Str.trim(stderr) || `${name} failed; check the focused window` })
         }
       })
 

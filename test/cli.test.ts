@@ -1,169 +1,247 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { Array as Arr, Effect, FileSystem, Path, Result, String as Str } from "effect"
+import { Base64 } from "effect/encoding"
+import { runTest } from "./harness.ts"
 import { savedDictations } from "./history.ts"
-import { CLI, fakeOpenRouter, FIXTURES, Sandbox } from "./sandbox.ts"
+import { CLI, fixture, MIGRATIONS } from "./paths.ts"
+import { fakeOpenRouter, makeSandbox, type Sandbox } from "./sandbox.ts"
 
-const providerLines = async (sandbox: Sandbox) => (await sandbox.stt("provider", "ls")).stdout.trimEnd().split("\n")
+const providerLines = (sandbox: Sandbox) => sandbox.stt("provider", "ls").pipe(Effect.map((run) => Str.split(Str.trimEnd(run.stdout), "\n")))
 
-test.concurrent("provider set is remembered and listed, and phonon defaults", async () => {
-  using sandbox = new Sandbox()
-  expect(await providerLines(sandbox)).toEqual([
-    "* phonon-2.5-en               Phonon-2.5 English (local)",
-    "  fluid-speech-pro            Fluid Speech Pro (local CPU)",
-    "  cohere-transcribe-2.0       Cohere Transcribe 2.0 (local GPU)",
-    "  cohere-transcribe-2.0-nano  Cohere Transcribe 2.0 Nano (local GPU)",
-    "  qwen3-asr-1.7b              Qwen3-ASR 1.7B (local GPU)",
-    "  openrouter                  OpenRouter (MAI-Transcribe 2)",
-  ])
+test.concurrent("provider set is remembered and listed, and phonon defaults", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      const before = yield* providerLines(sandbox)
+      expect(before).toEqual([
+        "* phonon-2.5-en               Phonon-2.5 English (local)",
+        "  fluid-speech-pro            Fluid Speech Pro (local CPU)",
+        "  cohere-transcribe-2.0       Cohere Transcribe 2.0 (local GPU)",
+        "  cohere-transcribe-2.0-nano  Cohere Transcribe 2.0 Nano (local GPU)",
+        "  qwen3-asr-1.7b              Qwen3-ASR 1.7B (local GPU)",
+        "  openrouter                  OpenRouter (MAI-Transcribe 2)",
+      ])
 
-  const set = await sandbox.stt("provider", "set", "openrouter")
+      const set = yield* sandbox.stt("provider", "set", "openrouter")
 
-  expect(set.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
-  expect((await providerLines(sandbox))[5]).toStartWith("* openrouter")
-  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "openrouter" })
-})
+      expect(set.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
+      const after = yield* providerLines(sandbox)
+      expect(after[5]).toStartWith("* openrouter")
+      const config = yield* sandbox.readJson("config/stt/config.json")
+      expect(config).toEqual({ provider: "openrouter" })
+    })
+  ))
 
-test.concurrent("provider ls --json lists the providers for the bar widget, marking the one in use", async () => {
-  using sandbox = new Sandbox()
-  await sandbox.stt("provider", "set", "openrouter")
+test.concurrent("provider ls --json lists the providers for the bar widget, marking the one in use", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      yield* sandbox.sttOk("provider", "set", "openrouter")
+      const listed = yield* sandbox.sttOk("provider", "ls", "--json")
+      yield* sandbox.write("providers.json", listed.stdout)
 
-  const listed = JSON.parse((await sandbox.stt("provider", "ls", "--json")).stdout)
+      const providers = yield* sandbox.readJson("providers.json")
+      expect(providers).toEqual([
+        { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
+        { name: "fluid-speech-pro", label: "Fluid Speech Pro (local CPU)", current: false },
+        { name: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0 (local GPU)", current: false },
+        { name: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano (local GPU)", current: false },
+        { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)", current: false },
+        { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
+      ])
+    })
+  ))
 
-  expect(listed).toEqual([
-    { name: "phonon-2.5-en", label: "Phonon-2.5 English (local)", current: false },
-    { name: "fluid-speech-pro", label: "Fluid Speech Pro (local CPU)", current: false },
-    { name: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0 (local GPU)", current: false },
-    { name: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano (local GPU)", current: false },
-    { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)", current: false },
-    { name: "openrouter", label: "OpenRouter (MAI-Transcribe 2)", current: true },
-  ])
-})
+test.concurrent("provider set rejects an unknown provider", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
 
-test.concurrent("provider set rejects an unknown provider", async () => {
-  using sandbox = new Sandbox()
+      const set = yield* sandbox.stt("provider", "set", "cartesia")
 
-  const set = await sandbox.stt("provider", "set", "cartesia")
+      expect(set.code).not.toBe(0)
+      const config = yield* sandbox.read("config/stt/config.json")
+      expect(config).toBe("")
+    })
+  ))
 
-  expect(set.code).not.toBe(0)
-  expect(sandbox.read("config/stt/config.json")).toBe("")
-})
+test.concurrent("choosing phonon downloads the model, then providers only update the shared configuration", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      yield* sandbox.sttOk("provider", "set", "phonon-2.5-en")
+      const uv = yield* sandbox.read("uv")
+      expect(uv).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "phonon.py")} --prepare\n`)
+      yield* sandbox.sttOk("provider", "set", "openrouter")
+      const systemctl = yield* sandbox.read("systemctl")
+      expect(systemctl).toBe("")
+    })
+  ))
 
-test.concurrent("choosing phonon downloads the model, then providers only update the shared configuration", async () => {
-  using sandbox = new Sandbox()
-  expect((await sandbox.stt("provider", "set", "phonon-2.5-en")).code).toBe(0)
-  expect(sandbox.read("uv")).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "phonon.py")} --prepare\n`)
-  expect((await sandbox.stt("provider", "set", "openrouter")).code).toBe(0)
-  expect(sandbox.read("systemctl")).toBe("")
-})
+test.concurrent("choosing Qwen prepares its model and saves the provider", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      yield* sandbox.sttOk("provider", "set", "qwen3-asr-1.7b")
+      const uv = yield* sandbox.read("uv")
+      expect(uv).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "qwen.py")} --prepare\n`)
+      const config = yield* sandbox.readJson("config/stt/config.json")
+      expect(config).toEqual({ provider: "qwen3-asr-1.7b" })
+    })
+  ))
 
-test.concurrent("choosing Qwen prepares its model and saves the provider", async () => {
-  using sandbox = new Sandbox()
-  expect((await sandbox.stt("provider", "set", "qwen3-asr-1.7b")).code).toBe(0)
-  expect(sandbox.read("uv")).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "qwen.py")} --prepare\n`)
-  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "qwen3-asr-1.7b" })
-})
+test.concurrent("choosing Fluid Speech Pro or Cohere 2 prepares their models and saves the provider", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const sandbox = yield* makeSandbox()
+      yield* sandbox.sttOk("provider", "set", "fluid-speech-pro")
+      yield* sandbox.sttOk("provider", "set", "cohere-transcribe-2.0")
+      yield* sandbox.sttOk("provider", "set", "cohere-transcribe-2.0-nano")
 
-test.concurrent("choosing Fluid Speech Pro or Cohere 2 prepares their models and saves the provider", async () => {
-  using sandbox = new Sandbox()
-  expect((await sandbox.stt("provider", "set", "fluid-speech-pro")).code).toBe(0)
-  expect((await sandbox.stt("provider", "set", "cohere-transcribe-2.0")).code).toBe(0)
-  expect((await sandbox.stt("provider", "set", "cohere-transcribe-2.0-nano")).code).toBe(0)
-  expect(sandbox.read("uv")).toBe(
-    [
-      `run --quiet --script ${sandbox.path("cache", "stt", "fluid.py")} --prepare`,
-      `run --quiet --script ${sandbox.path("cache", "stt", "cohere.py")} --prepare`,
-      `run --quiet --script ${sandbox.path("cache", "stt", "cohere_nano.py")} --prepare`,
-    ].join("\n") + "\n"
-  )
-  expect(existsSync(sandbox.path("cache", "stt", "cohere_v2.py"))).toBe(true)
-  expect(JSON.parse(sandbox.read("config/stt/config.json"))).toEqual({ provider: "cohere-transcribe-2.0-nano" })
-})
+      const uv = yield* sandbox.read("uv")
+      const prepared = Arr.map(
+        ["fluid.py", "cohere.py", "cohere_nano.py"],
+        (script) => `run --quiet --script ${sandbox.path("cache", "stt", script)} --prepare\n`
+      )
+      expect(uv).toBe(Arr.join(prepared, ""))
+      const copied = yield* fs.exists(sandbox.path("cache", "stt", "cohere_v2.py"))
+      expect(copied).toBe(true)
+      const config = yield* sandbox.readJson("config/stt/config.json")
+      expect(config).toEqual({ provider: "cohere-transcribe-2.0-nano" })
+    })
+  ))
 
-test.concurrent("the mic is set and unset with stt config, and setting the provider keeps it", async () => {
-  using sandbox = new Sandbox()
-  const config = () => JSON.parse(sandbox.read("config/stt/config.json"))
+test.concurrent("the mic is set and unset with stt config, and setting the provider keeps it", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      const config = sandbox.readJson("config/stt/config.json")
 
-  expect((await sandbox.stt("config", "set", "mic", "alsa_input.usb-AT_AT2040USB")).code).toBe(0)
-  expect(config()).toEqual({ mic: "alsa_input.usb-AT_AT2040USB" })
-  expect((await providerLines(sandbox))[0]).toStartWith("* phonon-2.5-en")
+      yield* sandbox.sttOk("config", "set", "mic", "alsa_input.usb-AT_AT2040USB")
+      const withMic = yield* config
+      expect(withMic).toEqual({ mic: "alsa_input.usb-AT_AT2040USB" })
+      const lines = yield* providerLines(sandbox)
+      expect(lines[0]).toStartWith("* phonon-2.5-en")
 
-  await sandbox.stt("provider", "set", "openrouter")
-  expect(config()).toEqual({ mic: "alsa_input.usb-AT_AT2040USB", provider: "openrouter" })
+      yield* sandbox.sttOk("provider", "set", "openrouter")
+      const withProvider = yield* config
+      expect(withProvider).toEqual({ mic: "alsa_input.usb-AT_AT2040USB", provider: "openrouter" })
 
-  expect((await sandbox.stt("config", "unset", "mic")).code).toBe(0)
-  expect(config()).toEqual({ provider: "openrouter" })
-})
+      yield* sandbox.sttOk("config", "unset", "mic")
+      const withoutMic = yield* config
+      expect(withoutMic).toEqual({ provider: "openrouter" })
+    })
+  ))
 
-test.concurrent("transcribe prints a file's transcript without pasting or saving it", async () => {
-  using server = fakeOpenRouter(200, { text: " hello file " })
-  using sandbox = new Sandbox({ STT_OPENROUTER_URL: server.url })
-  await sandbox.stt("provider", "set", "openrouter")
-  await sandbox.startServer()
-  const file = sandbox.path("hello.wav")
-  Bun.spawnSync(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", join(FIXTURES, "hello.pcm"), file])
+test.concurrent("transcribe prints a file's transcript without pasting or saving it", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const server = yield* fakeOpenRouter(200, { text: " hello file " })
+      const sandbox = yield* makeSandbox({ STT_OPENROUTER_URL: server.url })
+      yield* sandbox.sttOk("provider", "set", "openrouter")
+      yield* sandbox.startServer
+      const file = yield* sandbox.fixtureWav("hello.pcm")
 
-  const transcribed = await sandbox.stt("transcribe", file)
+      const transcribed = yield* sandbox.stt("transcribe", file)
 
-  expect(transcribed.stdout).toBe("hello file\n")
-  expect(server.requests).toHaveLength(1)
-  expect(Buffer.from(server.requests[0]?.body.input_audio.data ?? "", "base64").length - 44).toBe(readFileSync(join(FIXTURES, "hello.pcm")).length)
-  expect(sandbox.read("typed")).toBe("")
-  expect(savedDictations(sandbox)).toHaveLength(0)
-})
+      expect(transcribed.stdout).toBe("hello file\n")
+      expect(server.requests).toHaveLength(1)
+      const audio = Result.getOrThrow(Base64.decode(server.requests[0]?.body.input_audio.data ?? ""))
+      const pcm = yield* fs.readFile(fixture("hello.pcm"))
+      expect(audio.length - 44).toBe(pcm.length)
+      const typed = yield* sandbox.read("typed")
+      expect(typed).toBe("")
+      const saved = yield* savedDictations(sandbox)
+      expect(saved).toHaveLength(0)
+    })
+  ))
 
-test.concurrent("a history from before the transcription time was recorded is migrated", async () => {
-  using sandbox = new Sandbox()
-  const path = sandbox.path("data", "stt", "history.sqlite")
-  mkdirSync(join(path, ".."), { recursive: true })
+// A history written before transcription_ms existed: the first migration only, at user_version 1.
+const oldHistory = Effect.fn("cli.test.oldHistory")(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem
+  const paths = yield* Path.Path
+  yield* fs.makeDirectory(paths.dirname(path), { recursive: true })
+  const createTable = yield* fs.readFileString(paths.join(MIGRATIONS, "0001_create_transcriptions.sql"))
   const database = new Database(path)
-  database.run(readFileSync(join(import.meta.dir, "..", "migrations", "0001_create_transcriptions.sql"), "utf8"))
+  database.run(createTable)
   database.run(
     "INSERT INTO transcriptions (provider, model, audio, transcript) VALUES ('onnxbark', 'ConwayResearch/Underdog-Bark-3.0-Clean', x'', 'old words')"
   )
   database.run("PRAGMA user_version = 1")
   database.close()
-
-  const listed = await sandbox.stt("history", "ls")
-
-  expect(listed.stdout).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}onnxbark \(ConwayResearch\/Underdog-Bark-3.0-Clean\) {2}old words\n$/u)
-  const migrated = new Database(path, { readonly: true })
-  expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
-  expect(migrated.query("SELECT transcription_ms FROM transcriptions").get()).toEqual({ transcription_ms: 0 })
-  migrated.close()
 })
 
-test.concurrent("install binds End in Hyprland and uninstall removes it", async () => {
-  using sandbox = new Sandbox()
-  const config = sandbox.path("home", ".config", "hypr", "hyprland.lua")
-  writeFileSync(config, `require("hypr.bindings")`)
+test.concurrent("a history from before the transcription time was recorded is migrated", () =>
+  runTest(
+    Effect.gen(function* () {
+      const sandbox = yield* makeSandbox()
+      const path = sandbox.path("data", "stt", "history.sqlite")
+      yield* oldHistory(path)
 
-  expect((await sandbox.stt("install")).code).toBe(0)
+      const listed = yield* sandbox.stt("history", "ls")
 
-  expect(readFileSync(config, "utf8")).toBe(`require("hypr.bindings")\nrequire("hypr.stt")\n`)
-  const binding = readFileSync(sandbox.path("home", ".config", "hypr", "stt.lua"), "utf8")
-  expect(binding).toMatch(new RegExp(`^o\\.bind\\("END", "Toggle speech to text", "/\\S*/bun ${CLI} toggle"\\)\n$`, "u"))
+      expect(listed.stdout).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}onnxbark \(ConwayResearch\/Underdog-Bark-3.0-Clean\) {2}old words\n$/u)
+      const migrated = new Database(path, { readonly: true })
+      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
+      expect(migrated.query("SELECT transcription_ms FROM transcriptions").get()).toEqual({ transcription_ms: 0 })
+      migrated.close()
+    })
+  ))
 
-  expect((await sandbox.stt("uninstall")).code).toBe(0)
+test.concurrent("install binds End in Hyprland and uninstall removes it", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const sandbox = yield* makeSandbox()
+      const config = sandbox.read("home/.config/hypr/hyprland.lua")
+      yield* sandbox.write("home/.config/hypr/hyprland.lua", `require("hypr.bindings")`)
 
-  expect(readFileSync(config, "utf8")).toBe(`require("hypr.bindings")\n`)
-  expect(existsSync(sandbox.path("home", ".config", "hypr", "stt.lua"))).toBe(false)
-})
+      yield* sandbox.sttOk("install")
 
-test.concurrent("manages the API server as a systemd user service", async () => {
-  using sandbox = new Sandbox()
-  const unit = sandbox.path("config", "systemd", "user", "stt-server.service")
+      const required = yield* config
+      expect(required).toBe(`require("hypr.bindings")\nrequire("hypr.stt")\n`)
+      const binding = yield* sandbox.read("home/.config/hypr/stt.lua")
+      expect(binding).toMatch(new RegExp(`^o\\.bind\\("END", "Toggle speech to text", "/\\S*/bun ${CLI} toggle"\\)\n$`, "u"))
 
-  expect((await sandbox.stt("service", "install")).code).toBe(0)
-  expect(readFileSync(unit, "utf8")).toContain(`${CLI} serve`)
-  expect(readFileSync(unit, "utf8")).toContain("WantedBy=default.target")
-  expect(sandbox.read("systemctl")).toContain("--user enable --now stt-server.service")
-  expect((await sandbox.stt("service", "reinstall")).code).toBe(0)
-  expect(sandbox.read("systemctl")).toContain("--user restart stt-server.service")
-  expect((await sandbox.stt("service", "status")).code).toBe(0)
-  expect(sandbox.read("systemctl")).toContain("--user status --no-pager --lines=20 stt-server.service")
-  expect((await sandbox.stt("service", "uninstall")).code).toBe(0)
-  expect(existsSync(unit)).toBe(false)
-  expect(sandbox.read("systemctl")).toContain("--user disable --now stt-server.service")
-})
+      yield* sandbox.sttOk("uninstall")
+
+      const restored = yield* config
+      expect(restored).toBe(`require("hypr.bindings")\n`)
+      const bindingKept = yield* fs.exists(sandbox.path("home", ".config", "hypr", "stt.lua"))
+      expect(bindingKept).toBe(false)
+    })
+  ))
+
+test.concurrent("manages the API server as a systemd user service", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const sandbox = yield* makeSandbox()
+      const unitPath = "config/systemd/user/stt-server.service"
+      const systemctl = sandbox.read("systemctl")
+
+      yield* sandbox.sttOk("service", "install")
+      const unit = yield* sandbox.read(unitPath)
+      expect(unit).toContain(`${CLI} service run`)
+      expect(unit).toContain("WantedBy=default.target")
+      const installed = yield* systemctl
+      expect(installed).toContain("--user enable --now stt-server.service")
+
+      yield* sandbox.sttOk("service", "reinstall")
+      const reinstalled = yield* systemctl
+      expect(reinstalled).toContain("--user restart stt-server.service")
+
+      yield* sandbox.sttOk("service", "status")
+      const status = yield* systemctl
+      expect(status).toContain("--user status --no-pager --lines=20 stt-server.service")
+
+      yield* sandbox.sttOk("service", "uninstall")
+      const unitKept = yield* fs.exists(sandbox.path(unitPath))
+      expect(unitKept).toBe(false)
+      const uninstalled = yield* systemctl
+      expect(uninstalled).toContain("--user disable --now stt-server.service")
+    })
+  ))

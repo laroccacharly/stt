@@ -1,4 +1,7 @@
-import { Config, Context, Duration, Effect, FileSystem, Layer, Option, Schema, String as Str } from "effect"
+import { Context, Duration, Effect, type FileSystem, Layer, Option, Schema } from "effect"
+import { discover } from "effect-lib/portless/client"
+import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { SERVER_URL_ENV, SERVICE_NAME } from "./constants.ts"
 
 export const SttClientErrorReason = Schema.Literals(["unreachable", "server", "invalid-response", "timeout"])
 export type SttClientErrorReason = typeof SttClientErrorReason.Type
@@ -17,7 +20,7 @@ const TranscriptSchema = Schema.Struct({
 /** A transcript, with the provider and model the server used for it when it reports them. */
 export type Transcript = typeof TranscriptSchema.Type
 
-const ServerErrorSchema = Schema.Struct({ message: Schema.String })
+const ServerErrorSchema = Schema.fromJsonString(Schema.Struct({ message: Schema.String }))
 
 export interface AudioInput {
   readonly data: ArrayBuffer
@@ -26,28 +29,10 @@ export interface AudioInput {
 
 const NOT_RUNNING = "stt-server is not running; start it with `stt service install`"
 
-const notRunning = () => new SttClientError({ message: NOT_RUNNING, reason: "unreachable" })
-
-// stt-server binds a port the OS picks and writes its URL to this file while it runs.
-const readUrlFile = Effect.fn("SttClient.readUrlFile")(function* (runtimeDir: string): Effect.fn.Return<string, SttClientError, FileSystem.FileSystem> {
-  const fs = yield* FileSystem.FileSystem
-  const text = yield* fs.readFileString(`${runtimeDir}/stt.url`).pipe(Effect.mapError(notRunning))
-  return Str.trim(text)
-})
-
-const urlFromEnvironment = Effect.gen(function* () {
-  const override = yield* Config.option(Config.NonEmptyString("STT_SERVER_URL"))
-  if (Option.isSome(override)) {
-    return override.value
-  }
-  const runtimeDir = yield* Config.NonEmptyString("XDG_RUNTIME_DIR")
-  return yield* readUrlFile(runtimeDir)
-})
-
 /** The running stt-server's URL: `STT_SERVER_URL` when set, else the one it wrote to `$XDG_RUNTIME_DIR/stt.url`. */
-export const discoverServerUrl: Effect.Effect<string, SttClientError, FileSystem.FileSystem> = urlFromEnvironment.pipe(
-  Effect.catchTag("ConfigError", () => Effect.fail(notRunning()))
-)
+export const discoverServerUrl: Effect.Effect<string, SttClientError, FileSystem.FileSystem> = discover(SERVICE_NAME, {
+  overrideEnv: SERVER_URL_ENV,
+}).pipe(Effect.mapError(() => new SttClientError({ message: NOT_RUNNING, reason: "unreachable" })))
 
 export interface SttClientOptions {
   /** How long each call may take; calls wait as long as the server works when it is not set. */
@@ -62,26 +47,47 @@ export class SttClient extends Context.Service<
     readonly transcribe: (audio: AudioInput) => Effect.Effect<string, SttClientError>
     readonly transcribeDetailed: (audio: AudioInput) => Effect.Effect<Transcript, SttClientError>
   }
->()("stt/client/SttClient") {
+>()("@laroccacharly/stt-client/SttClient") {
   /** A client for the server at `baseUrl`. */
-  static layer(baseUrl: string, options: SttClientOptions = {}): Layer.Layer<SttClient> {
-    return Layer.succeed(SttClient)(make(Effect.succeed(baseUrl), options))
-  }
-
-  /** A client for the stt-server running on this machine, found at each call, so it follows the server across restarts. */
-  static layerDiscovered(options: SttClientOptions = {}): Layer.Layer<SttClient, never, FileSystem.FileSystem> {
+  static layer(baseUrl: string, options: SttClientOptions = {}): Layer.Layer<SttClient, never, HttpClient.HttpClient> {
     return Layer.effect(
       SttClient,
       Effect.gen(function* () {
+        const http = yield* HttpClient.HttpClient
+        return make(http, Effect.succeed(baseUrl), options)
+      })
+    )
+  }
+
+  /** A client for the stt-server running on this machine, found at each call, so it follows the server across restarts. */
+  static layerDiscovered(options: SttClientOptions = {}): Layer.Layer<SttClient, never, HttpClient.HttpClient | FileSystem.FileSystem> {
+    return Layer.effect(
+      SttClient,
+      Effect.gen(function* () {
+        const http = yield* HttpClient.HttpClient
         // The FileSystem and the config (STT_SERVER_URL, XDG_RUNTIME_DIR) the layer was built with.
         const context = yield* Effect.context<FileSystem.FileSystem>()
-        return make(discoverServerUrl.pipe(Effect.provide(context)), options)
+        return make(http, discoverServerUrl.pipe(Effect.provide(context)), options)
       })
     )
   }
 }
 
-const make = (serverUrl: Effect.Effect<string, SttClientError>, options: SttClientOptions): SttClient["Service"] => {
+const invalidResponse = (message: string) => () => new SttClientError({ message, reason: "invalid-response" })
+
+// The server explains a failure in `{ message }`; a body it cannot parse leaves only the status.
+const failure = Effect.fn("SttClient.failure")(function* (response: HttpClientResponse.HttpClientResponse): Effect.fn.Return<never, SttClientError> {
+  const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+  const explained = Schema.decodeOption(ServerErrorSchema)(text)
+  if (Option.isSome(explained)) {
+    return yield* new SttClientError({ message: explained.value.message, reason: "server" })
+  }
+  return yield* new SttClientError({ message: `stt request failed (HTTP ${response.status})`, reason: "server" })
+})
+
+const isOk = (response: HttpClientResponse.HttpClientResponse) => response.status >= 200 && response.status < 300
+
+const make = (http: HttpClient.HttpClient, serverUrl: Effect.Effect<string, SttClientError>, options: SttClientOptions): SttClient["Service"] => {
   // A long file or a cold model load can take many minutes, so only a caller that asks for a limit gets one.
   const limited = <A>(effect: Effect.Effect<A, SttClientError>): Effect.Effect<A, SttClientError> => {
     if (options.timeout === undefined) {
@@ -102,64 +108,38 @@ const make = (serverUrl: Effect.Effect<string, SttClientError>, options: SttClie
     )
   }
 
-  const call = Effect.fn("SttClient.call")(function* (path: string, init: RequestInit): Effect.fn.Return<Response, SttClientError> {
+  // A 2xx response to `request` at the server's URL; any other status fails with the server's explanation.
+  const call = Effect.fn("SttClient.call")(function* (
+    request: HttpClientRequest.HttpClientRequest
+  ): Effect.fn.Return<HttpClientResponse.HttpClientResponse, SttClientError> {
     const baseUrl = yield* serverUrl
-    return yield* Effect.tryPromise({
-      try: (signal) => fetch(new URL(path, baseUrl), { ...init, signal }),
-      catch: () =>
-        new SttClientError({
-          message: `stt-server is not reachable at ${baseUrl}; start it with \`stt service install\``,
-          reason: "unreachable",
-        }),
-    })
-  })
-
-  // The body of a response that should carry JSON, or an invalid-response failure when it does not.
-  const bodyOf = (response: Response): Effect.Effect<Schema.Json, SttClientError> =>
-    Effect.tryPromise({
-      try: () => response.json(),
-      catch: () =>
-        new SttClientError({
-          message: `Invalid stt response (HTTP ${response.status})`,
-          reason: "invalid-response",
-        }),
-    })
-
-  // The server explains a failure in `{ message }`; a body it cannot parse leaves only the status.
-  const failure = Effect.fn("SttClient.failure")(function* (response: Response): Effect.fn.Return<never, SttClientError> {
-    const body = yield* bodyOf(response).pipe(Effect.option)
-    if (Option.isSome(body)) {
-      const error = Schema.decodeUnknownOption(ServerErrorSchema)(body.value)
-      if (Option.isSome(error)) {
-        return yield* new SttClientError({ message: error.value.message, reason: "server" })
-      }
+    const response = yield* http.execute(HttpClientRequest.prependUrl(request, baseUrl)).pipe(
+      Effect.mapError(
+        () =>
+          new SttClientError({
+            message: `stt-server is not reachable at ${baseUrl}; start it with \`stt service install\``,
+            reason: "unreachable",
+          })
+      )
+    )
+    if (!isOk(response)) {
+      return yield* failure(response)
     }
-    return yield* new SttClientError({ message: `stt request failed (HTTP ${response.status})`, reason: "server" })
+    return response
   })
 
   const transcribeDetailed = Effect.fn("SttClient.transcribeDetailed")(function* (audio: AudioInput): Effect.fn.Return<Transcript, SttClientError> {
-    const response = yield* call("/v1/transcribe", {
-      body: audio.data,
-      headers: { "content-type": audio.contentType },
-      method: "POST",
-    })
-    if (!response.ok) {
-      return yield* failure(response)
-    }
-    const body = yield* bodyOf(response)
-    return yield* Schema.decodeUnknownEffect(TranscriptSchema)(body).pipe(
-      Effect.mapError(() => new SttClientError({ message: "Invalid stt transcription response", reason: "invalid-response" }))
-    )
+    const request = HttpClientRequest.post("/v1/transcribe").pipe(HttpClientRequest.bodyUint8Array(new Uint8Array(audio.data), audio.contentType))
+    const response = yield* call(request)
+    const body = yield* response.json.pipe(Effect.mapError(invalidResponse(`Invalid stt response (HTTP ${response.status})`)))
+    return yield* Schema.decodeUnknownEffect(TranscriptSchema)(body).pipe(Effect.mapError(invalidResponse("Invalid stt transcription response")))
   }, limited)
 
-  const prepare: Effect.Effect<void, SttClientError> = Effect.gen(function* prepareEffect() {
-    const response = yield* call("/v1/prepare", { method: "POST" })
-    if (!response.ok) {
-      return yield* failure(response)
-    }
-    // Nothing in a successful reply is needed; release its body so the connection is not held open.
-    yield* Effect.promise(() => response.text()).pipe(Effect.ignore)
-  }).pipe(limited)
+  // Nothing in a successful reply is needed; reading it releases the connection.
+  const prepare = call(HttpClientRequest.post("/v1/prepare")).pipe(
+    Effect.flatMap((response) => Effect.ignore(response.text)),
+    limited
+  )
 
   return SttClient.of({
     prepare,

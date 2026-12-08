@@ -1,152 +1,133 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Effect, FileSystem, Layer } from "effect"
+import { type TestRegistry, testRegistry } from "effect-lib/portless/testing"
+import { FetchHttpClient } from "effect/http"
 import { SttClient } from "../client/index.ts"
+import { runTest, stubServer } from "./harness.ts"
 
-// A client that discovers the server in `runtimeDir`, as it would in $XDG_RUNTIME_DIR.
-const discoveredIn = (runtimeDir: string) =>
+const AUDIO = { data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" }
+
+// A client that discovers the server in `portless`'s runtime directory, as it would in $XDG_RUNTIME_DIR.
+const discoveredIn = (portless: TestRegistry) =>
   SttClient.layerDiscovered().pipe(
-    Layer.provide(BunServices.layer),
-    Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ XDG_RUNTIME_DIR: runtimeDir })))
+    Layer.provide(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer, ConfigProvider.layer(ConfigProvider.fromUnknown(portless.env))))
   )
 
-test("sends audio and returns the transcript", async () => {
-  const server = Bun.serve({
-    port: 0,
-    fetch: async (request) => {
-      expect(new URL(request.url).pathname).toBe("/v1/transcribe")
-      expect(request.headers.get("content-type")).toBe("audio/webm")
-      expect([...new Uint8Array(await request.arrayBuffer())]).toEqual([1, 2])
-      return Response.json({ text: "hello" })
-    },
-  })
-  try {
-    const client = SttClient.layer(server.url.href)
-    const result = await Effect.runPromise(
-      Effect.gen(function* () {
-        const stt = yield* SttClient
-        return yield* stt.transcribe({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
-      }).pipe(Effect.provide(client))
-    )
-    expect(result).toBe("hello")
+const clientAt = (url: string, options?: Parameters<typeof SttClient.layer>[1]) => Effect.service(SttClient).pipe(Effect.provide(SttClient.layer(url, options)))
 
-    const detailed = await Effect.runPromise(
-      Effect.gen(function* () {
-        const stt = yield* SttClient
-        return yield* stt.transcribeDetailed({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
-      }).pipe(Effect.provide(client))
-    )
-    expect(detailed).toEqual({ text: "hello" })
-  } finally {
-    await server.stop(true)
-  }
-})
+// What the stub received: the path, content type and bytes of each request.
+interface Received {
+  readonly path: string
+  readonly contentType: string | null
+  readonly bytes: ReadonlyArray<number>
+}
 
-test("prepares the server before recording", async () => {
-  const requests: string[] = []
-  const server = Bun.serve({
-    port: 0,
-    fetch: (request) => {
-      requests.push(`${request.method} ${new URL(request.url).pathname}`)
-      return Response.json({})
-    },
-  })
-  try {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const stt = yield* SttClient
-        yield* stt.prepare
-      }).pipe(Effect.provide(SttClient.layer(server.url.href)))
-    )
-    expect(requests).toEqual(["POST /v1/prepare"])
-  } finally {
-    await server.stop(true)
-  }
-})
-
-test("reports the server's explanation of a failure", async () => {
-  const server = Bun.serve({ port: 0, fetch: () => Response.json({ message: "Model unavailable" }, { status: 503 }) })
-  try {
-    const error = await Effect.runPromise(
-      Effect.gen(function* () {
-        const stt = yield* SttClient
-        return yield* stt.prepare
-      }).pipe(Effect.provide(SttClient.layer(server.url.href)), Effect.flip)
-    )
-    expect(error.message).toBe("Model unavailable")
-    expect(error.reason).toBe("server")
-  } finally {
-    await server.stop(true)
-  }
-})
-
-test("reports an unreachable server with an actionable message", async () => {
-  const reservation = Bun.serve({ port: 0, fetch: () => new Response() })
-  const url = reservation.url.href
-  await reservation.stop(true)
-
-  const error = await Effect.runPromise(
+test("sends audio and returns the transcript", () =>
+  runTest(
     Effect.gen(function* () {
-      const stt = yield* SttClient
-      return yield* stt.prepare
-    }).pipe(Effect.provide(SttClient.layer(url)), Effect.flip)
-  )
+      const received: Array<Received> = []
+      const server = yield* stubServer((request) =>
+        request.arrayBuffer().then((body) => {
+          received.push({ path: new URL(request.url).pathname, contentType: request.headers.get("content-type"), bytes: [...new Uint8Array(body)] })
+          return Response.json({ text: "hello" })
+        })
+      )
+      const stt = yield* clientAt(server.url.href)
 
-  expect(error.reason).toBe("unreachable")
-  expect(error.message).toBe(`stt-server is not reachable at ${url}; start it with \`stt service install\``)
-})
+      const text = yield* stt.transcribe(AUDIO)
+      const detailed = yield* stt.transcribeDetailed(AUDIO)
 
-test("reports a server that does not answer in time", async () => {
-  const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) })
-  try {
-    const error = await Effect.runPromise(
-      Effect.gen(function* () {
-        const stt = yield* SttClient
-        return yield* stt.prepare
-      }).pipe(Effect.provide(SttClient.layer(server.url.href, { timeout: "100 millis" })), Effect.flip)
-    )
+      expect(text).toBe("hello")
+      expect(detailed).toEqual({ text: "hello" })
+      expect(received[0]).toEqual({ path: "/v1/transcribe", contentType: "audio/webm", bytes: [1, 2] })
+    })
+  ))
 
-    expect(error.reason).toBe("timeout")
-    expect(error.message).toContain("did not answer within")
-  } finally {
-    await server.stop(true)
-  }
-})
+test("prepares the server before recording", () =>
+  runTest(
+    Effect.gen(function* () {
+      const requests: Array<string> = []
+      const server = yield* stubServer((request) => {
+        requests.push(`${request.method} ${new URL(request.url).pathname}`)
+        return Response.json({})
+      })
+      const stt = yield* clientAt(server.url.href)
 
-test("reports a reply body it cannot decode", async () => {
-  const server = Bun.serve({ port: 0, fetch: () => new Response("not json") })
-  try {
-    const error = await Effect.runPromise(
-      Effect.gen(function* () {
-        const stt = yield* SttClient
-        return yield* stt.transcribeDetailed({ data: new Uint8Array([1, 2]).buffer, contentType: "audio/webm" })
-      }).pipe(Effect.provide(SttClient.layer(server.url.href)), Effect.flip)
-    )
+      yield* stt.prepare
 
-    expect(error.reason).toBe("invalid-response")
-  } finally {
-    await server.stop(true)
-  }
-})
+      expect(requests).toEqual(["POST /v1/prepare"])
+    })
+  ))
 
-test("a discovered client follows the URL stt-server writes to stt.url, and says when it is not running", async () => {
-  const runtimeDir = mkdtempSync(join(tmpdir(), "stt-client-"))
-  const server = Bun.serve({ port: 0, fetch: () => Response.json({}) })
-  const prepare = Effect.gen(function* () {
-    const stt = yield* SttClient
-    yield* stt.prepare
-  }).pipe(Effect.provide(discoveredIn(runtimeDir)))
-  try {
-    const missing = await Effect.runPromise(Effect.flip(prepare))
-    expect(missing.message).toBe("stt-server is not running; start it with `stt service install`")
+test("reports the server's explanation of a failure", () =>
+  runTest(
+    Effect.gen(function* () {
+      const server = yield* stubServer(() => Response.json({ message: "Model unavailable" }, { status: 503 }))
+      const stt = yield* clientAt(server.url.href)
 
-    writeFileSync(join(runtimeDir, "stt.url"), `${server.url.origin}\n`)
-    await Effect.runPromise(prepare)
-  } finally {
-    await server.stop(true)
-    rmSync(runtimeDir, { recursive: true, force: true })
-  }
-})
+      const error = yield* Effect.flip(stt.prepare)
+
+      expect(error.message).toBe("Model unavailable")
+      expect(error.reason).toBe("server")
+    })
+  ))
+
+test("reports an unreachable server with an actionable message", () =>
+  runTest(
+    Effect.gen(function* () {
+      // A port that was free a moment ago, with nothing listening on it now.
+      const url = yield* stubServer(() => new Response()).pipe(
+        Effect.map((server) => server.url.href),
+        Effect.scoped
+      )
+      const stt = yield* clientAt(url)
+
+      const error = yield* Effect.flip(stt.prepare)
+
+      expect(error.reason).toBe("unreachable")
+      expect(error.message).toBe(`stt-server is not reachable at ${url}; start it with \`stt service install\``)
+    })
+  ))
+
+test("reports a server that does not answer in time", () =>
+  runTest(
+    Effect.gen(function* () {
+      const server = yield* stubServer(() => Bun.sleep(60_000).then(() => new Response()))
+      const stt = yield* clientAt(server.url.href, { timeout: "100 millis" })
+
+      const error = yield* Effect.flip(stt.prepare)
+
+      expect(error.reason).toBe("timeout")
+      expect(error.message).toContain("did not answer within")
+    })
+  ))
+
+test("reports a reply body it cannot decode", () =>
+  runTest(
+    Effect.gen(function* () {
+      const server = yield* stubServer(() => new Response("not json"))
+      const stt = yield* clientAt(server.url.href)
+
+      const error = yield* Effect.flip(stt.transcribeDetailed(AUDIO))
+
+      expect(error.reason).toBe("invalid-response")
+    })
+  ))
+
+test("a discovered client follows the URL stt-server writes to stt.url, and says when it is not running", () =>
+  runTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* fs.makeTempDirectoryScoped()
+      const portless = testRegistry(root)
+      const server = yield* stubServer(() => Response.json({}))
+      const stt = yield* Effect.service(SttClient).pipe(Effect.provide(discoveredIn(portless)))
+
+      const missing = yield* Effect.flip(stt.prepare)
+      expect(missing.message).toBe("stt-server is not running; start it with `stt service install`")
+
+      yield* portless.fakeService("stt", server.url.origin)
+      yield* stt.prepare
+    })
+  ))

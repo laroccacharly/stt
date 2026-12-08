@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { SAMPLE_RATE } from "./pcm.ts"
 
-export class MicrophoneError extends Schema.TaggedError<MicrophoneError>()("MicrophoneError", {
+export class MicrophoneError extends Schema.TaggedError<MicrophoneError, { readonly brand: unique symbol }>()("MicrophoneError", {
   message: Schema.String,
 }) {}
 
@@ -23,7 +23,7 @@ export class Microphone extends Context.Service<
     // PCM chunks at SAMPLE_RATE from the source node named `mic`, or the default source, until interrupted; fails if pw-record exits first.
     readonly chunks: (mic: Option.Option<string>) => Stream.Stream<Uint8Array, MicrophoneError>
   }
->()("stt/audio/Microphone") {
+>()("stt/audio/microphone") {
   static readonly layer = Layer.effect(
     Microphone,
     Effect.gen(function* () {
@@ -32,13 +32,14 @@ export class Microphone extends Context.Service<
       const chunks = (mic: Option.Option<string>) =>
         Stream.unwrap(
           spawner.spawn(pwRecord(mic)).pipe(
-            Effect.mapError((cause) => failed(`could not start pw-record: ${cause.message}`)),
-            Effect.map((handle) =>
-              handle.stdout.pipe(
-                Stream.mapError((cause) => failed(`could not read pw-record: ${cause.message}`)),
-                Stream.concat(Stream.fail(failed("Microphone stopped unexpectedly (pw-record exited)")))
-              )
-            )
+            Effect.mapBoth({
+              onFailure: (cause) => failed(`could not start pw-record: ${cause.message}`),
+              onSuccess: (handle) =>
+                handle.stdout.pipe(
+                  Stream.mapError((cause) => failed(`could not read pw-record: ${cause.message}`)),
+                  Stream.concat(Stream.fail(failed("Microphone stopped unexpectedly (pw-record exited)")))
+                ),
+            })
           )
         )
       return Microphone.of({ chunks })

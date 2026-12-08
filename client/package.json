@@ -1,13 +1,19 @@
 {
   "name": "@laroccacharly/stt-client",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "files": [
-    "index.ts",
+    "index.js",
+    "index.d.ts",
     "README.md"
   ],
   "type": "module",
-  "exports": "./index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
   "peerDependencies": {
     "effect": "^4.1.1"
   }

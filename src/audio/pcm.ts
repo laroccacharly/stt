@@ -1,3 +1,5 @@
+import { Array as Arr } from "effect"
+
 // Everything records and transcribes 16-bit little-endian mono PCM at this rate.
 export const SAMPLE_RATE = 16_000
 
@@ -96,7 +98,7 @@ export const isOwnWav = (header: Uint8Array, size: number): boolean => {
 }
 
 export const concatenate = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  const out = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0))
+  const out = new Uint8Array(Arr.reduce(chunks, 0, (total, chunk) => total + chunk.length))
   let offset = 0
   for (const chunk of chunks) {
     out.set(chunk, offset)

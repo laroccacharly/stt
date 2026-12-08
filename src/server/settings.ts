@@ -1,4 +1,5 @@
-import { Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, Schema } from "effect"
+import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { PROVIDERS, ProviderName } from "../provider/provider.ts"
 
 export const ProviderChoice = Schema.Struct({
@@ -32,58 +33,60 @@ export const SetMicRequest = Schema.Struct({
 })
 
 export const providerChoices = (current: ProviderName): ReadonlyArray<ProviderChoice> =>
-  ProviderName.literals.map((name) => ({ name, label: PROVIDERS[name].label, current: name === current }))
+  Arr.map(ProviderName.literals, (name) => ({ name, label: PROVIDERS[name].label, current: name === current }))
 
 export const SettingsClientErrorReason = Schema.Literals(["unreachable", "server", "invalid-response"])
 export type SettingsClientErrorReason = typeof SettingsClientErrorReason.Type
 
-export class SettingsClientError extends Schema.TaggedError<SettingsClientError>()("SettingsClientError", {
+export class SettingsClientError extends Schema.TaggedError<SettingsClientError, { readonly brand: unique symbol }>()("SettingsClientError", {
   message: Schema.String,
   reason: SettingsClientErrorReason,
 }) {}
 
-const ServerErrorSchema = Schema.Struct({ message: Schema.String })
+const ServerErrorSchema = Schema.fromJsonString(Schema.Struct({ message: Schema.String }))
 
 export interface SettingsClient {
-  readonly get: Effect.Effect<SettingsSnapshot, SettingsClientError>
-  readonly setProvider: (provider: ProviderName) => Effect.Effect<SettingsSnapshot, SettingsClientError>
-  readonly setMic: (mic: string) => Effect.Effect<SettingsSnapshot, SettingsClientError>
+  readonly get: Effect.Effect<SettingsSnapshot, SettingsClientError, HttpClient.HttpClient>
+  readonly setProvider: (provider: ProviderName) => Effect.Effect<SettingsSnapshot, SettingsClientError, HttpClient.HttpClient>
+  readonly setMic: (mic: string) => Effect.Effect<SettingsSnapshot, SettingsClientError, HttpClient.HttpClient>
 }
+
+const invalidResponse = (message: string) => () => new SettingsClientError({ message, reason: "invalid-response" })
+
+// The server explains a failure in `{ message }`; a body it cannot parse leaves only the status.
+const failure = Effect.fnUntraced(function* (response: HttpClientResponse.HttpClientResponse) {
+  const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+  const message = Option.match(Schema.decodeOption(ServerErrorSchema)(text), {
+    onNone: () => `stt request failed (HTTP ${response.status})`,
+    onSome: (error) => error.message,
+  })
+  return yield* new SettingsClientError({ message, reason: "server" })
+})
 
 // Client for stt-server's `/v1/settings` endpoints, used by the CLI so provider switches go through the server when it runs.
 export const makeSettingsClient = (baseUrl: string): SettingsClient => {
-  const send = Effect.fnUntraced(function* (path: string, init?: RequestInit) {
-    const response = yield* Effect.tryPromise({
-      try: (signal) => fetch(new URL(path, baseUrl), { ...init, signal }),
-      catch: () => new SettingsClientError({ message: `stt-server is not reachable at ${baseUrl}`, reason: "unreachable" }),
-    })
-    const body = yield* Effect.tryPromise({
-      try: () => response.json(),
-      catch: () => new SettingsClientError({ message: `Invalid stt settings response (HTTP ${response.status})`, reason: "invalid-response" }),
-    })
-    if (!response.ok) {
-      const error = Schema.decodeUnknownOption(ServerErrorSchema)(body)
-      const message = Option.match(error, { onNone: () => `stt request failed (HTTP ${response.status})`, onSome: (e) => e.message })
-      return yield* new SettingsClientError({ message, reason: "server" })
+  const send = Effect.fnUntraced(function* (request: HttpClientRequest.HttpClientRequest) {
+    const http = yield* HttpClient.HttpClient
+    const response = yield* http
+      .execute(HttpClientRequest.prependUrl(request, baseUrl))
+      .pipe(Effect.mapError(() => new SettingsClientError({ message: `stt-server is not reachable at ${baseUrl}`, reason: "unreachable" })))
+    if (response.status < 200 || response.status >= 300) {
+      return yield* failure(response)
     }
-    return yield* Schema.decodeUnknownEffect(SettingsSnapshot)(body).pipe(
-      Effect.mapError(() => new SettingsClientError({ message: "Invalid stt settings response", reason: "invalid-response" }))
-    )
+    const body = yield* response.json.pipe(Effect.mapError(invalidResponse(`Invalid stt settings response (HTTP ${response.status})`)))
+    return yield* Schema.decodeUnknownEffect(SettingsSnapshot)(body).pipe(Effect.mapError(invalidResponse("Invalid stt settings response")))
   })
 
+  const put = (path: string, body: object) =>
+    HttpClientRequest.put(path).pipe(
+      HttpClientRequest.bodyJson(body),
+      Effect.mapError(() => new SettingsClientError({ message: "could not encode the settings request", reason: "invalid-response" })),
+      Effect.flatMap(send)
+    )
+
   return {
-    get: send("/v1/settings"),
-    setProvider: (provider) =>
-      send("/v1/settings/provider", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ provider }),
-      }),
-    setMic: (mic) =>
-      send("/v1/settings/mic", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mic }),
-      }),
+    get: send(HttpClientRequest.get("/v1/settings")),
+    setProvider: (provider) => put("/v1/settings/provider", { provider }),
+    setMic: (mic) => put("/v1/settings/mic", { mic }),
   }
 }

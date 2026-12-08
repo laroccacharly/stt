@@ -8,4 +8,19 @@ export default defineConfig({
     "ts-lint/no-unknown": "error",
     "ts-lint/no-try-promise": "off",
   },
+  overrides: [
+    {
+      // What End runs imports no Effect, which costs ~90 ms to load: plain Node APIs keep the key press to one request.
+      files: ["src/cli/toggle.ts"],
+      rules: {
+        "effecttsgo/async-function": "off",
+        "effecttsgo/global-console": "off",
+        "effecttsgo/global-fetch": "off",
+        "effecttsgo/global-json": "off",
+        "effecttsgo/new-promise": "off",
+        "effecttsgo/node-builtin-import": "off",
+        "effecttsgo/process-env": "off",
+      },
+    },
+  ],
 })
