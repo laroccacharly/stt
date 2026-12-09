@@ -2,26 +2,29 @@
 // as the GitHub release `client-v<version>`, with <version> from client/package.json; bump it first.
 
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Effect, FileSystem, Path, type PlatformError, Schema, String as Str } from "effect"
+import { Effect, FileSystem, Layer, Path, type PlatformError, Schema, String as Str } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { run } from "./command.ts"
 import { RELEASE_REPO, RELEASE_TAG_PREFIX } from "./constants.ts"
 import { type ClientBundleError, type CommandFailedError, UncommittedChangesError, UnpushedCommitError } from "./errors.ts"
 import { packClient } from "./pack-client.ts"
-import { clientFile, projectDirectory } from "./paths.ts"
+import { ScriptPaths } from "./paths.ts"
 
 const ClientManifest = Schema.Struct({ version: Schema.String })
 
 // What git printed, without the trailing newline.
-const git = (...args: ReadonlyArray<string>) => run("git", args, projectDirectory).pipe(Effect.map(Str.trim))
+const git = (...args: ReadonlyArray<string>) => ScriptPaths.use((paths) => run("git", args, paths.projectDirectory).pipe(Effect.map(Str.trim)))
 
 const clientVersion = Effect.fn("releaseClient.clientVersion")(function* (): Effect.fn.Return<
   string,
   Schema.SchemaError | PlatformError.PlatformError,
-  FileSystem.FileSystem
+  FileSystem.FileSystem | ScriptPaths
 > {
   const fs = yield* FileSystem.FileSystem
-  const manifest = yield* fs.readFileString(clientFile("package.json")).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ClientManifest))))
+  const paths = yield* ScriptPaths
+  const manifest = yield* fs
+    .readFileString(paths.clientFile("package.json"))
+    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ClientManifest))))
   return manifest.version
 })
 
@@ -29,7 +32,7 @@ const clientVersion = Effect.fn("releaseClient.clientVersion")(function* (): Eff
 const releasableHead = Effect.fn("releaseClient.releasableHead")(function* (): Effect.fn.Return<
   string,
   UncommittedChangesError | UnpushedCommitError | CommandFailedError | PlatformError.PlatformError,
-  ChildProcessSpawner.ChildProcessSpawner
+  ChildProcessSpawner.ChildProcessSpawner | ScriptPaths
 > {
   const changes = yield* git("status", "--porcelain")
   if (changes !== "") {
@@ -46,9 +49,10 @@ const releasableHead = Effect.fn("releaseClient.releasableHead")(function* (): E
 export const releaseClient = Effect.fn("releaseClient")(function* (): Effect.fn.Return<
   void,
   UncommittedChangesError | UnpushedCommitError | ClientBundleError | CommandFailedError | Schema.SchemaError | PlatformError.PlatformError,
-  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | ScriptPaths
 > {
   const path = yield* Path.Path
+  const paths = yield* ScriptPaths
   const commit = yield* releasableHead()
   const version = yield* clientVersion()
   const tarball = yield* packClient()
@@ -58,11 +62,11 @@ export const releaseClient = Effect.fn("releaseClient")(function* (): Effect.fn.
   yield* run(
     "gh",
     ["release", "create", tag, tarball, "--repo", RELEASE_REPO, "--target", commit, "--title", `STT client ${version}`, "--notes", notes],
-    projectDirectory
+    paths.projectDirectory
   )
   yield* Effect.logInfo(`released stt-client ${version}: ${notes}`)
 })
 
 if (import.meta.main) {
-  BunRuntime.runMain(releaseClient().pipe(Effect.provide(BunServices.layer)))
+  BunRuntime.runMain(releaseClient().pipe(Effect.provide(ScriptPaths.layer.pipe(Layer.provideMerge(BunServices.layer)))))
 }

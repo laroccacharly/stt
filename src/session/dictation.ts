@@ -6,6 +6,7 @@ import { currentMic } from "../config/config.ts"
 import { Notifier, notifyingErrors } from "../desktop/notifier.ts"
 import { Paster } from "../desktop/paster.ts"
 import { History } from "../history/history.ts"
+import type { Paths } from "../paths.ts"
 import type { ProviderName } from "../provider/provider.ts"
 
 // What End toggles: nothing, a recording, or a recording being transcribed and pasted.
@@ -58,7 +59,7 @@ export const dictate = Effect.fn("dictation.dictate")(function* <E extends { rea
   stop: Effect.Effect<void>,
   display: Option.Option<string>,
   transcriber: DictationTranscriber<E, R>
-): Effect.fn.Return<void, never, R | Microphone | Notifier | Paster | History | FileSystem.FileSystem> {
+): Effect.fn.Return<void, never, R | Microphone | Notifier | Paster | History | FileSystem.FileSystem | Paths> {
   yield* Effect.gen(function* () {
     // On the session that pressed End, shown until the dictation's scope closes.
     const overlay = yield* Layer.build(overlayLayer(Option.match(display, { onNone: () => ({}), onSome: (name) => ({ display: name }) })))

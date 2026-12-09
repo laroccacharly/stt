@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import * as JsonStore from "effect-lib/json-store"
-import { configPath } from "../paths.ts"
+import { Paths } from "../paths.ts"
 import { DEFAULT_PROVIDER, ProviderName } from "../provider/provider.ts"
 
 // Settings in `$XDG_CONFIG_HOME/stt/config.json`: the provider from `stt provider set`, and the PipeWire node
@@ -11,24 +11,29 @@ export const Config = Schema.Struct({
 })
 type Config = typeof Config.Type
 
-export const configStore = JsonStore.make(configPath(), Config)
+export const configStore = Paths.useSync((paths) => JsonStore.make(paths.configPath, Config))
 
-const loadConfig = configStore.load.pipe(Effect.map(Option.getOrElse((): Config => ({}))))
+const loadConfig = configStore.pipe(
+  Effect.flatMap((store) => store.load),
+  Effect.map(Option.getOrElse((): Config => ({})))
+)
+
+const saveConfig = (config: Config) => configStore.pipe(Effect.flatMap((store) => store.save(config)))
 
 export const currentProvider = loadConfig.pipe(Effect.map((config) => config.provider ?? DEFAULT_PROVIDER))
 
 // None records from PipeWire's default source.
 export const currentMic = loadConfig.pipe(Effect.map((config) => Option.fromUndefinedOr(config.mic)))
 
-export const saveProvider = (provider: ProviderName) => loadConfig.pipe(Effect.flatMap((config) => configStore.save({ ...config, provider })))
+export const saveProvider = (provider: ProviderName) => loadConfig.pipe(Effect.flatMap((config) => saveConfig({ ...config, provider })))
 
 export const saveMic = (mic: Option.Option<string>) =>
   loadConfig.pipe(
     Effect.flatMap((config) => {
       if (Option.isSome(mic)) {
-        return configStore.save({ ...config, mic: mic.value })
+        return saveConfig({ ...config, mic: mic.value })
       }
       const { mic: _mic, ...rest } = config
-      return configStore.save(rest)
+      return saveConfig(rest)
     })
   )

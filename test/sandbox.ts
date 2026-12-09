@@ -4,7 +4,7 @@ import type { HttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { SERVICE_NAME } from "../client/constants.ts"
 import { request } from "./harness.ts"
-import { CLI, fixture } from "./paths.ts"
+import { TestPaths } from "./paths.ts"
 
 export const KEY = "test-key"
 
@@ -84,6 +84,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
   const paths = yield* Path.Path
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const scope = yield* Scope.Scope
+  const testPaths = yield* TestPaths
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "stt-test-" })
   const path = (...parts: ReadonlyArray<string>) => paths.join(dir, ...parts)
   const bin = path("bin")
@@ -118,7 +119,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
   )
   yield* Effect.forEach(Rec.toEntries(FAKES), ([name, body]) => script(name, body))
 
-  const cli = (args: ReadonlyArray<string>) => ChildProcess.make("bun", [CLI, ...args], { env, extendEnv: true, stdin: "ignore" })
+  const cli = (args: ReadonlyArray<string>) => ChildProcess.make("bun", [testPaths.cli, ...args], { env, extendEnv: true, stdin: "ignore" })
   const stt = (...args: ReadonlyArray<string>) => runToEnd(spawner, cli(args)).pipe(Effect.orDie)
 
   const sttOk = Effect.fn("sandbox.sttOk")(function* (...args: ReadonlyArray<string>) {
@@ -144,7 +145,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
     const serverScope = yield* Scope.make()
     server = Option.some(serverScope)
     yield* spawner
-      .spawn(ChildProcess.make("bun", [CLI, "serve"], { env, extendEnv: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" }))
+      .spawn(ChildProcess.make("bun", [testPaths.cli, "serve"], { env, extendEnv: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" }))
       .pipe(Scope.provide(serverScope))
     serverUrl = yield* portless.waitForService(SERVICE_NAME)
     return serverUrl
@@ -173,7 +174,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
 
   const fixtureWav = Effect.fn("sandbox.fixtureWav")(function* (name: string) {
     const target = path(`${name}.wav`)
-    const convert = ChildProcess.make("ffmpeg", ["-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", fixture(name), target], {
+    const convert = ChildProcess.make("ffmpeg", ["-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", testPaths.fixture(name), target], {
       stdin: "ignore",
     })
     const code = yield* spawner.exitCode(convert)

@@ -4,7 +4,7 @@ import { Array as Arr, Effect, FileSystem, Path, Result, String as Str } from "e
 import { Base64 } from "effect/encoding"
 import { runTest } from "./harness.ts"
 import { savedDictations } from "./history.ts"
-import { CLI, fixture, MIGRATIONS } from "./paths.ts"
+import { TestPaths } from "./paths.ts"
 import { fakeOpenRouter, makeSandbox, type Sandbox } from "./sandbox.ts"
 
 const providerLines = (sandbox: Sandbox) => sandbox.stt("provider", "ls").pipe(Effect.map((run) => Str.split(Str.trimEnd(run.stdout), "\n")))
@@ -150,7 +150,8 @@ test.concurrent("transcribe prints a file's transcript without pasting or saving
       expect(transcribed.stdout).toBe("hello file\n")
       expect(server.requests).toHaveLength(1)
       const audio = Result.getOrThrow(Base64.decode(server.requests[0]?.body.input_audio.data ?? ""))
-      const pcm = yield* fs.readFile(fixture("hello.pcm"))
+      const testPaths = yield* TestPaths
+      const pcm = yield* fs.readFile(testPaths.fixture("hello.pcm"))
       expect(audio.length - 44).toBe(pcm.length)
       const typed = yield* sandbox.read("typed")
       expect(typed).toBe("")
@@ -163,8 +164,9 @@ test.concurrent("transcribe prints a file's transcript without pasting or saving
 const oldHistory = Effect.fn("cli.test.oldHistory")(function* (path: string) {
   const fs = yield* FileSystem.FileSystem
   const paths = yield* Path.Path
+  const testPaths = yield* TestPaths
   yield* fs.makeDirectory(paths.dirname(path), { recursive: true })
-  const createTable = yield* fs.readFileString(paths.join(MIGRATIONS, "0001_create_transcriptions.sql"))
+  const createTable = yield* fs.readFileString(paths.join(testPaths.migrations, "0001_create_transcriptions.sql"))
   const database = new Database(path)
   database.run(createTable)
   database.run(
@@ -204,7 +206,8 @@ test.concurrent("install binds End in Hyprland and uninstall removes it", () =>
       const required = yield* config
       expect(required).toBe(`require("hypr.bindings")\nrequire("hypr.stt")\n`)
       const binding = yield* sandbox.read("home/.config/hypr/stt.lua")
-      expect(binding).toMatch(new RegExp(`^o\\.bind\\("END", "Toggle speech to text", "/\\S*/bun ${CLI} toggle"\\)\n$`, "u"))
+      const testPaths = yield* TestPaths
+      expect(binding).toMatch(new RegExp(`^o\\.bind\\("END", "Toggle speech to text", "/\\S*/bun ${testPaths.cli} toggle"\\)\n$`, "u"))
 
       yield* sandbox.sttOk("uninstall")
 
@@ -225,7 +228,8 @@ test.concurrent("manages the API server as a systemd user service", () =>
 
       yield* sandbox.sttOk("service", "install")
       const unit = yield* sandbox.read(unitPath)
-      expect(unit).toContain(`${CLI} service run`)
+      const testPaths = yield* TestPaths
+      expect(unit).toContain(`${testPaths.cli} service run`)
       expect(unit).toContain("WantedBy=default.target")
       const installed = yield* systemctl
       expect(installed).toContain("--user enable --now stt-server.service")

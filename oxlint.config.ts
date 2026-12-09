@@ -22,14 +22,5 @@ export default defineConfig({
         "effecttsgo/process-env": "off",
       },
     },
-    {
-      // The one place that reads the environment and builds paths, as plain strings at module load: effect-lib's json-store
-      // and the CLI's command tree need the config path before any Effect runs.
-      files: ["**/paths.ts"],
-      rules: {
-        "effecttsgo/node-builtin-import": "off",
-        "effecttsgo/process-env": "off",
-      },
-    },
   ],
 })

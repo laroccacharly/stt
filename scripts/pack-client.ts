@@ -3,15 +3,16 @@
 // neither effect-lib nor any server code.
 
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Array as Arr, Effect, FileSystem, Path, type PlatformError, type Scope } from "effect"
+import { Array as Arr, Effect, FileSystem, Layer, Path, type PlatformError, type Scope } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { run } from "./command.ts"
 import { ClientBundleError, type CommandFailedError } from "./errors.ts"
-import { clientDistDirectory, clientFile, projectDirectory, tscBin } from "./paths.ts"
+import { ScriptPaths } from "./paths.ts"
 
-const bundle = Effect.fn("packClient.bundle")(function* (staging: string): Effect.fn.Return<void, ClientBundleError> {
+const bundle = Effect.fn("packClient.bundle")(function* (staging: string): Effect.fn.Return<void, ClientBundleError, ScriptPaths> {
+  const paths = yield* ScriptPaths
   const built = yield* Effect.tryPromise({
-    try: () => Bun.build({ entrypoints: [clientFile("index.ts")], outdir: staging, target: "node", format: "esm", external: ["effect", "effect/*"] }),
+    try: () => Bun.build({ entrypoints: [paths.clientFile("index.ts")], outdir: staging, target: "node", format: "esm", external: ["effect", "effect/*"] }),
     catch: (cause) => new ClientBundleError({ logs: String(cause) }),
   })
   if (!built.success) {
@@ -30,36 +31,41 @@ const declarations = Effect.fn("packClient.declarations")(function* (
 ): Effect.fn.Return<
   void,
   CommandFailedError | PlatformError.PlatformError,
-  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | ScriptPaths | Scope.Scope
 > {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  const paths = yield* ScriptPaths
   const typesDir = yield* fs.makeTempDirectoryScoped()
   const flags = ["--declaration", "--emitDeclarationOnly", "--allowImportingTsExtensions", "--module", "esnext", "--moduleResolution", "bundler"]
   const checks = ["--target", "esnext", "--strict", "--skipLibCheck", "--types", "bun"]
-  yield* run(tscBin, ["--ignoreConfig", ...flags, ...checks, "--outDir", typesDir, clientFile("index.ts")], projectDirectory)
+  yield* run(paths.tscBin, ["--ignoreConfig", ...flags, ...checks, "--outDir", typesDir, paths.clientFile("index.ts")], paths.projectDirectory)
   yield* fs.copyFile(path.join(typesDir, "index.d.ts"), path.join(staging, "index.d.ts"))
 })
 
 const manifest = Effect.fn("packClient.manifest")(function* (
   staging: string
-): Effect.fn.Return<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path> {
+): Effect.fn.Return<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path | ScriptPaths> {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  yield* fs.copyFile(clientFile("package.json"), path.join(staging, "package.json"))
-  yield* fs.copyFile(clientFile("README.md"), path.join(staging, "README.md"))
+  const paths = yield* ScriptPaths
+  yield* fs.copyFile(paths.clientFile("package.json"), path.join(staging, "package.json"))
+  yield* fs.copyFile(paths.clientFile("README.md"), path.join(staging, "README.md"))
 })
 
-// Builds the package in a fresh directory and packs it into `destination`, which it replaces; returns the tarball's path.
+// Builds the package in a fresh directory and packs it into `destination` (dist/client by default), which it replaces;
+// returns the tarball's path.
 export const packClient = Effect.fn("packClient")(function* (
-  destination: string = clientDistDirectory
+  to?: string
 ): Effect.fn.Return<
   string,
   ClientBundleError | CommandFailedError | PlatformError.PlatformError,
-  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | ScriptPaths
 > {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  const paths = yield* ScriptPaths
+  const destination = to ?? paths.clientDistDirectory
   yield* Effect.gen(function* () {
     const staging = yield* fs.makeTempDirectoryScoped()
     yield* bundle(staging)
@@ -75,5 +81,5 @@ export const packClient = Effect.fn("packClient")(function* (
 })
 
 if (import.meta.main) {
-  BunRuntime.runMain(packClient().pipe(Effect.provide(BunServices.layer)))
+  BunRuntime.runMain(packClient().pipe(Effect.provide(ScriptPaths.layer.pipe(Layer.provideMerge(BunServices.layer)))))
 }

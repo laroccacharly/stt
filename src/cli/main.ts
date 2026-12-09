@@ -11,15 +11,15 @@ import packageJson from "../../package.json" with { type: "json" }
 import { Ffmpeg } from "../audio/ffmpeg.ts"
 import { Microphone } from "../audio/microphone.ts"
 import { Cohere, CohereNano } from "../cohere/cohere.ts"
-import { configStore } from "../config/config.ts"
 import { Notifier } from "../desktop/notifier.ts"
 import { Paster } from "../desktop/paster.ts"
 import { FluidSpeech } from "../fluid/fluid.ts"
 import { History } from "../history/history.ts"
 import { ApiKey, OpenRouter } from "../openrouter/openrouter.ts"
-import { pluginDirectory } from "../paths.ts"
+import { Paths } from "../paths.ts"
 import { Phonon } from "../phonon/phonon.ts"
 import { Qwen } from "../qwen/qwen.ts"
+import { configCommand } from "./commands/config.ts"
 import { toggleCommand, toggleDictation, transcribeCommand } from "./commands/dictation.ts"
 import { historyCommand } from "./commands/history.ts"
 import { installCommand, uninstallCommand } from "./commands/hyprland.ts"
@@ -36,7 +36,7 @@ const stt = Command.make("stt", {}, () => toggleDictation).pipe(
     toggleCommand,
     transcribeCommand,
     providerCommand,
-    configStore.commands(),
+    configCommand,
     historyCommand,
     ...secrets.commands,
     installCommand,
@@ -44,7 +44,7 @@ const stt = Command.make("stt", {}, () => toggleDictation).pipe(
     phononCommand,
     serverCommand,
     serviceCommand,
-    pluginCommand({ root: pluginDirectory }),
+    pluginCommand(Paths.useSync((paths) => ({ root: paths.pluginDirectory }))),
   ])
 )
 
@@ -65,6 +65,7 @@ const AppLive = Layer.mergeAll(
   Layer.succeed(Logger.LogToStderr, true)
 ).pipe(
   Layer.provideMerge(History.layer.pipe(Layer.provide(Ffmpeg.layer))),
+  Layer.provideMerge(Paths.layer),
   Layer.provideMerge(secrets.layer(Credentials.bunKeyring())),
   Layer.provideMerge(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))
 )

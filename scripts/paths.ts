@@ -1,12 +1,27 @@
-import { join } from "node:path"
+import { Context, Effect, Layer, Path } from "effect"
 
-const projectRoot = join(import.meta.dir, "..")
-
-export const clientFile = (name: string): string => join(projectRoot, "client", name)
-
-// Where `bun run pack:client` puts the tarball.
-export const clientDistDirectory = join(projectRoot, "dist", "client")
-
-export const tscBin = join(projectRoot, "node_modules", ".bin", "tsc")
-
-export const projectDirectory = projectRoot
+// The paths the release scripts read and write, all in this checkout.
+export class ScriptPaths extends Context.Service<
+  ScriptPaths,
+  {
+    readonly projectDirectory: string
+    readonly clientFile: (name: string) => string
+    // Where `bun run pack:client` puts the tarball.
+    readonly clientDistDirectory: string
+    readonly tscBin: string
+  }
+>()("stt/scripts/paths/ScriptPaths") {
+  static readonly layer: Layer.Layer<ScriptPaths, never, Path.Path> = Layer.effect(
+    ScriptPaths,
+    Effect.gen(function* () {
+      const path = yield* Path.Path
+      const projectDirectory = path.join(import.meta.dir, "..")
+      return ScriptPaths.of({
+        projectDirectory,
+        clientFile: (name) => path.join(projectDirectory, "client", name),
+        clientDistDirectory: path.join(projectDirectory, "dist", "client"),
+        tscBin: path.join(projectDirectory, "node_modules", ".bin", "tsc"),
+      })
+    })
+  )
+}

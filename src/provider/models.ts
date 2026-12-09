@@ -1,6 +1,7 @@
 import { Context, Effect, type FileSystem, Layer } from "effect"
 import type { JsonStoreError } from "effect-lib/json-store"
 import { currentProvider } from "../config/config.ts"
+import type { Paths } from "../paths.ts"
 import type { ProviderName } from "./provider.ts"
 import { stopOtherLocalProviders, transcriberFor, type TranscribeError, type TranscribeServices } from "./transcriber.ts"
 
@@ -16,7 +17,7 @@ export class ModelControl extends Context.Service<
   static readonly layer = Layer.effect(
     ModelControl,
     Effect.gen(function* () {
-      const context = yield* Effect.context<TranscribeServices | FileSystem.FileSystem>()
+      const context = yield* Effect.context<TranscribeServices | FileSystem.FileSystem | Paths>()
       const load = Effect.fn("ModelControl.load")(function* (provider: ProviderName) {
         yield* stopOtherLocalProviders(provider)
         const transcriber = yield* transcriberFor(provider)

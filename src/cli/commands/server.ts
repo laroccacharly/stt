@@ -9,6 +9,7 @@ import type { Paster } from "../../desktop/paster.ts"
 import { GpuFallback } from "../../gpu/fallback.ts"
 import { GpuReader } from "../../gpu/reader.ts"
 import type { History } from "../../history/history.ts"
+import type { Paths } from "../../paths.ts"
 import { ModelControl } from "../../provider/models.ts"
 import { PROVIDERS, type ProviderName } from "../../provider/provider.ts"
 import { prepareLocalProvider, stopOtherLocalProviders, transcriberFor } from "../../provider/transcriber.ts"
@@ -33,7 +34,8 @@ const withLoginHint = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A
       )
   )
 
-type ServeServices = Effect.Services<ReturnType<typeof transcribeFile>>
+// What a transcription needs, and the config the settings and the provider live in.
+type ServeServices = Effect.Services<ReturnType<typeof transcribeFile>> | Paths
 
 // The transcription, dictation and settings APIs, which share one transcription lock and the current provider.
 const makeApis = Effect.fn("stt.makeApis")(function* (): Effect.fn.Return<

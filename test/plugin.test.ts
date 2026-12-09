@@ -1,9 +1,9 @@
 // The Omarchy widget's settings parsing and PipeWire mic choices (plugin/Model.js), loaded the way QML imports it: a plain script.
 import { expect, test } from "bun:test"
 import { createContext, runInContext } from "node:vm"
-import { FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Schema } from "effect"
 import { runTest } from "./harness.ts"
-import { MODEL_JS } from "./paths.ts"
+import { TestPaths } from "./paths.ts"
 
 interface Node {
   readonly name: string
@@ -39,7 +39,13 @@ interface Model {
   currentProvider(providers: ReadonlyArray<Provider>): Provider | null
 }
 
-const source = await runTest(FileSystem.FileSystem.use((fs) => fs.readFileString(MODEL_JS)))
+const source = await runTest(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const testPaths = yield* TestPaths
+    return yield* fs.readFileString(testPaths.modelJs)
+  })
+)
 const context = {}
 createContext(context)
 runInContext(source, context)

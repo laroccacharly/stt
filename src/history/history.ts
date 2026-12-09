@@ -1,17 +1,17 @@
 import { Database } from "bun:sqlite"
-import { Array as Arr, Context, Effect, FileSystem, Layer, Order, Path, Schema, String as Str } from "effect"
+import { Array as Arr, Context, Effect, FileSystem, Layer, Order, Schema, String as Str } from "effect"
 import { Ffmpeg, type FfmpegError } from "../audio/ffmpeg.ts"
-import { historyPath, migrationsDirectory } from "../paths.ts"
+import { Paths } from "../paths.ts"
 
 export class HistoryError extends Schema.TaggedError<HistoryError, { readonly brand: unique symbol }>()("HistoryError", {
   message: Schema.String,
 }) {}
 
 // Schema migrations, oldest first. A database's user_version is how many it has applied, so only add new files.
-const readMigrations = Effect.fnUntraced(function* (fs: FileSystem.FileSystem, path: Path.Path) {
-  const names = yield* fs.readDirectory(migrationsDirectory)
+const readMigrations = Effect.fnUntraced(function* (fs: FileSystem.FileSystem, paths: Paths["Service"]) {
+  const names = yield* fs.readDirectory(paths.migrationsDirectory)
   const ordered = Arr.sort(Arr.filter(names, Str.endsWith(".sql")), Order.String)
-  return yield* Effect.forEach(ordered, (name) => fs.readFileString(path.join(migrationsDirectory, name)))
+  return yield* Effect.forEach(ordered, (name) => fs.readFileString(paths.join(paths.migrationsDirectory, name)))
 })
 
 const UserVersion = Schema.Struct({ user_version: Schema.Int })
@@ -63,8 +63,8 @@ export class History extends Context.Service<
     Effect.gen(function* () {
       const ffmpeg = yield* Ffmpeg
       const fs = yield* FileSystem.FileSystem
-      const paths = yield* Path.Path
-      const path = historyPath()
+      const paths = yield* Paths
+      const path = paths.historyPath
       const failed = (action: string, reason: string) => new HistoryError({ message: `could not ${action} ${path}: ${reason}` })
       const open = (migrations: ReadonlyArray<string>) =>
         Effect.try({

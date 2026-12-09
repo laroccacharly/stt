@@ -1,9 +1,13 @@
 import { BunServices } from "@effect/platform-bun"
 import { Effect, Layer, Option, Schema, type Scope } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { ScriptPaths } from "../scripts/paths.ts"
+import { TestPaths } from "./paths.ts"
 
-// What every test runs with: the platform, and fetch for HTTP.
-export const TestServices = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer)
+// What every test runs with: the platform, fetch for HTTP, and the paths of this checkout.
+export const TestServices = Layer.mergeAll(TestPaths.layer, ScriptPaths.layer).pipe(
+  Layer.provideMerge(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))
+)
 export type TestServices = Layer.Success<typeof TestServices>
 
 // Runs a test's Effect, closing its scope, and with it its sandboxes and fakes, when it ends.

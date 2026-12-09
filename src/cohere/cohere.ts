@@ -1,6 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { makeLocalModel, type LocalModelApi } from "../local/local-model.ts"
-import { localSocketPath } from "../paths.ts"
 
 export class CohereError extends Schema.TaggedError<CohereError, { readonly brand: unique symbol }>()("CohereError", {
   message: Schema.String,
@@ -25,9 +24,6 @@ const COHERE_NANO_SPEC = {
   extraScripts: ["cohere_v2.py"],
   span: "CohereNano.transcribe",
 } as const
-
-export const cohereSocketPath = (): string => localSocketPath(COHERE_SPEC.id)
-export const cohereNanoSocketPath = (): string => localSocketPath(COHERE_NANO_SPEC.id)
 
 // Cohere Transcribe 2.0 (2B Q8_0 GGUF) on an NVIDIA GPU via CrispASR, served through a Unix socket.
 export class Cohere extends Context.Service<Cohere, LocalModelApi<CohereError>>()("stt/cohere/cohere") {

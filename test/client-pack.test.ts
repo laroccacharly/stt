@@ -7,7 +7,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import type * as Client from "../client/index.ts"
 import { packClient } from "../scripts/pack-client.ts"
 import { runTest, stubServer } from "./harness.ts"
-import { EFFECT_PACKAGE } from "./paths.ts"
+import { TestPaths } from "./paths.ts"
 
 const Manifest = Schema.Struct({
   peerDependencies: Schema.Record(Schema.String, Schema.String),
@@ -21,6 +21,7 @@ const unpackForConsumer = Effect.fn("clientPack.unpackForConsumer")(function* (r
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const testPaths = yield* TestPaths
   const dist = path.join(root, "dist")
   yield* packClient(dist)
   const [tarball = ""] = yield* fs.readDirectory(dist)
@@ -28,7 +29,7 @@ const unpackForConsumer = Effect.fn("clientPack.unpackForConsumer")(function* (r
   yield* fs.makeDirectory(extracted, { recursive: true })
   yield* spawner.exitCode(ChildProcess.make("tar", ["xzf", path.join(dist, tarball), "--strip-components=1", "-C", extracted], { stdin: "ignore" }))
   yield* fs.makeDirectory(path.join(root, "consumer", "node_modules"))
-  yield* fs.symlink(EFFECT_PACKAGE, path.join(root, "consumer", "node_modules", "effect"))
+  yield* fs.symlink(testPaths.effectPackage, path.join(root, "consumer", "node_modules", "effect"))
   return extracted
 })
 

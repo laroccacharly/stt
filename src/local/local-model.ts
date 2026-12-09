@@ -1,6 +1,6 @@
 import { Array as Arr, Duration, Effect, FileSystem, Option, Schedule, Schema, type Scope, Semaphore, String as Str } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { cacheDirectory, cachedScriptPath, localPidPath, localSocketPath, pythonScriptPath, runtimeDirectory } from "../paths.ts"
+import { Paths } from "../paths.ts"
 import { exchange, isListening, NotListening } from "../phonon/socket.ts"
 
 // The very first start installs the dependencies and downloads the model.
@@ -73,12 +73,13 @@ export const parseLocalReply = <E>(reply: string, spec: Pick<LocalModelSpec, "id
 export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
   spec: LocalModelSpec,
   fail: (message: string) => E
-): Effect.fn.Return<LocalModelApi<E>, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope> {
+): Effect.fn.Return<LocalModelApi<E>, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner | Paths | Scope.Scope> {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const lock = yield* Semaphore.make(1)
-  const socket = () => localSocketPath(spec.id)
-  const pidPath = localPidPath(spec.id)
+  const paths = yield* Paths
+  const socket = () => paths.localSocketPath(spec.id)
+  const pidPath = paths.localPidPath(spec.id)
   const scripts = ["serve.py", ...(spec.extraScripts ?? []), spec.script]
   // The model's process group, whether this server started it or adopted it from an earlier one.
   let pid: number | null = null
@@ -122,16 +123,16 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
 
   // Copies the scripts to the cache directory, rewriting only what changed so uv keeps their environment.
   const writeScripts = Effect.gen(function* () {
-    yield* fs.makeDirectory(cacheDirectory(), { recursive: true })
+    yield* fs.makeDirectory(paths.cacheDirectory, { recursive: true })
     for (const name of scripts) {
-      const source = yield* fs.readFileString(pythonScriptPath(name))
-      const target = cachedScriptPath(name)
+      const source = yield* fs.readFileString(paths.pythonScriptPath(name))
+      const target = paths.cachedScriptPath(name)
       const current = yield* fs.readFileString(target).pipe(Effect.orElseSucceed(() => ""))
       if (current !== source) {
         yield* fs.writeFileString(target, source)
       }
     }
-    return cachedScriptPath(spec.script)
+    return paths.cachedScriptPath(spec.script)
   }).pipe(Effect.mapError((cause) => fail(`could not write the ${spec.id} scripts: ${cause.message}`)))
 
   const runUv = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
@@ -163,7 +164,7 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
     }
     if (pid !== null && alive(pid)) return
     pid = null
-    yield* fs.makeDirectory(runtimeDirectory(), { recursive: true }).pipe(Effect.mapError((cause) => fail(cause.message)))
+    yield* fs.makeDirectory(paths.runtimeDirectory, { recursive: true }).pipe(Effect.mapError((cause) => fail(cause.message)))
     const script = yield* writeScripts
     const spawned = yield* Effect.try({
       try: () => Bun.spawn(["uv", "run", "--quiet", "--script", script, socket()], { detached: true, stdin: "ignore", stdout: "inherit", stderr: "inherit" }),
@@ -202,7 +203,7 @@ export const makeLocalModel = Effect.fn("localModel.make")(function* <E>(
 
   const api: LocalModelApi<E> = {
     prepare: runUv(["--prepare"]),
-    serve: fs.makeDirectory(runtimeDirectory(), { recursive: true }).pipe(
+    serve: fs.makeDirectory(paths.runtimeDirectory, { recursive: true }).pipe(
       Effect.mapError((cause) => fail(cause.message)),
       Effect.andThen(runUv([socket()]))
     ),
