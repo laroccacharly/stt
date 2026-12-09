@@ -39,7 +39,7 @@ const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json)
 // Added to the environment the CLI inherits; an empty variable counts as unset.
 export type Env = Readonly<Record<string, string>>
 
-// An isolated home: private XDG directories, its own portless registry, and fake tools first on PATH.
+// An isolated home: its own stt home, systemd units, portless registry, and fake tools first on PATH.
 export interface Sandbox {
   readonly dir: string
   readonly bin: string
@@ -97,11 +97,10 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
     PATH: `${bin}:${inheritedPath}`,
     HOME: path("home"),
     ...portless.env,
-    XDG_CONFIG_HOME: path("config"),
-    XDG_STATE_HOME: path("state"),
+    STT_HOME: path("stt"),
+    // systemd units and the credentials vault are found through these, so the real ones must not leak in.
+    XDG_CONFIG_HOME: path("home", ".config"),
     XDG_RUNTIME_DIR: path("runtime"),
-    XDG_DATA_HOME: path("data"),
-    XDG_CACHE_HOME: path("cache"),
     STT_TYPED: path("typed"),
     STT_NOTIFIED: path("notified"),
     STT_SYSTEMCTL: path("systemctl"),
@@ -114,9 +113,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
   const script = (name: string, body: string) =>
     fs.writeFileString(paths.join(bin, name), `#!/bin/sh\n${body}\n`).pipe(Effect.andThen(fs.chmod(paths.join(bin, name), 0o755)), Effect.orDie)
 
-  yield* Effect.forEach(["bin", "runtime/stt", "config", "data", "cache", "home/.config/hypr"], (directory) =>
-    fs.makeDirectory(path(directory), { recursive: true })
-  )
+  yield* Effect.forEach(["bin", "runtime", "stt/run", "home/.config/hypr"], (directory) => fs.makeDirectory(path(directory), { recursive: true }))
   yield* Effect.forEach(Rec.toEntries(FAKES), ([name, body]) => script(name, body))
 
   const cli = (args: ReadonlyArray<string>) => ChildProcess.make("bun", [testPaths.cli, ...args], { env, extendEnv: true, stdin: "ignore" })

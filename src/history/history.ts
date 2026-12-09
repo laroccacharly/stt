@@ -49,7 +49,7 @@ export interface Dictation {
   readonly transcriptionMs: number
 }
 
-// Every dictation in `$XDG_DATA_HOME/stt/history.sqlite`.
+// Every dictation in `~/.stt/data/history.sqlite`.
 export class History extends Context.Service<
   History,
   {

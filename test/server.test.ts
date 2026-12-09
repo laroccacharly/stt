@@ -30,10 +30,10 @@ const ModelPid = Schema.fromJsonString(Schema.Struct({ model: Schema.Finite, ser
 // Records which server owns a model, the way the server writes it.
 const writePidFile = Effect.fn("server.test.writePidFile")(function* (sandbox: Sandbox, name: string, model: number, server: number) {
   const text = yield* Schema.encodeEffect(ModelPid)({ model, server })
-  yield* sandbox.write(`runtime/stt/${name}.pid`, text)
+  yield* sandbox.write(`stt/run/${name}.pid`, text)
 })
 
-const readPidFile = (sandbox: Sandbox, name: string) => sandbox.read(`runtime/stt/${name}.pid`).pipe(Effect.flatMap(Schema.decodeEffect(ModelPid)))
+const readPidFile = (sandbox: Sandbox, name: string) => sandbox.read(`stt/run/${name}.pid`).pipe(Effect.flatMap(Schema.decodeEffect(ModelPid)))
 
 // A detached process standing in for a model, as uv runs it; killed when the scope closes.
 const fakeModel = Effect.gen(function* () {
@@ -204,7 +204,7 @@ test("a client leaves a model another server owns alone", () =>
       const transcribed = yield* sandbox.stt("transcribe", file)
 
       expect(transcribed.stdout).toBe("remote\n")
-      const pidFileKept = yield* fs.exists(sandbox.path("runtime", "stt", "phonon.pid"))
+      const pidFileKept = yield* fs.exists(sandbox.path("stt", "run", "phonon.pid"))
       expect(pidFileKept).toBe(true)
       const running = yield* model.isRunning
       expect(running).toBe(true)
@@ -217,13 +217,13 @@ test("preparing another provider releases the previous local model", () =>
       const sandbox = yield* makeSandbox()
       yield* sandbox.sttOk("provider", "set", "qwen3-asr-1.7b")
       const model = yield* fakeModel
-      yield* listeningSocket(sandbox.path("runtime", "stt", "qwen.sock"))
+      yield* listeningSocket(sandbox.path("stt", "run", "qwen.sock"))
       yield* writePidFile(sandbox, "qwen", model.pid, GONE)
       const url = yield* sandbox.startServer
 
       const qwen = yield* request(`${url}/v1/prepare`, { method: "POST" })
       expect(qwen.status).toBe(200)
-      yield* sandbox.write("config/stt/config.json", '{"provider":"phonon-2.5-en"}')
+      yield* sandbox.write("stt/config.json", '{"provider":"phonon-2.5-en"}')
       const phonon = yield* request(`${url}/v1/prepare`, { method: "POST" })
       expect(phonon.status).toBe(200)
       const stopped = yield* exitsWithin(model, "3 seconds")
@@ -237,7 +237,7 @@ test("an adopted model is owned by the adopting server", () =>
       const sandbox = yield* makeSandbox()
       // A model an earlier server left behind: listening on the socket, owned by a server that is gone.
       const model = yield* fakeModel
-      yield* listeningSocket(sandbox.path("runtime", "stt", "phonon.sock"))
+      yield* listeningSocket(sandbox.path("stt", "run", "phonon.sock"))
       yield* writePidFile(sandbox, "phonon", model.pid, GONE)
       const url = yield* sandbox.startServer
 
@@ -262,7 +262,7 @@ test("settings HTTP API lists and switches provider and mic, stops old local mod
       const sandbox = yield* makeSandbox()
       const url = yield* sandbox.startServer
       const put = (path: string, json: object, headers: Readonly<Record<string, string>> = {}) => request(`${url}${path}`, { method: "PUT", json, headers })
-      const config = sandbox.readJson("config/stt/config.json")
+      const config = sandbox.readJson("stt/config.json")
 
       const initial = yield* request(`${url}/v1/settings`)
       expect(initial.status).toBe(200)

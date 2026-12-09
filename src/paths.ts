@@ -7,7 +7,7 @@ const orDefault = (value: string, fallback: string): string => {
   return value
 }
 
-// An environment variable, or `fallback` when it is unset or empty, as the XDG spec treats an empty one.
+// An environment variable, or `fallback` when it is unset or empty.
 const envOr = (name: string, fallback: string) =>
   Config.String(name).pipe(
     Config.withDefault(""),
@@ -23,7 +23,7 @@ export class Paths extends Context.Service<
     readonly historyPath: string
     // Schema migrations for the history database.
     readonly migrationsDirectory: string
-    // `$XDG_RUNTIME_DIR/stt`: the local models' sockets and PID files.
+    // `run/`: the local models' sockets and PID files.
     readonly runtimeDirectory: string
     // uv keys a script's environment on its path, so the local models' scripts are copied to a stable place.
     readonly cacheDirectory: string
@@ -49,19 +49,17 @@ export class Paths extends Context.Service<
     Effect.gen(function* () {
       const path = yield* Path.Path
       const home = yield* envOr("HOME", "")
-      const configHome = yield* envOr("XDG_CONFIG_HOME", path.join(home, ".config"))
-      const dataHome = yield* envOr("XDG_DATA_HOME", path.join(home, ".local", "share"))
-      const cacheHome = yield* envOr("XDG_CACHE_HOME", path.join(home, ".cache"))
-      const runtimeHome = yield* envOr("XDG_RUNTIME_DIR", `/run/user/${process.getuid?.() ?? 0}`)
+      // Everything stt owns lives under `$HOME/.stt`; tests point STT_HOME at a sandbox instead.
+      const root = yield* envOr("STT_HOME", path.join(home, ".stt"))
 
       const repository = path.join(import.meta.dir, "..")
-      const runtimeDirectory = path.join(runtimeHome, "stt")
-      const cacheDirectory = path.join(cacheHome, "stt")
+      const runtimeDirectory = path.join(root, "run")
+      const cacheDirectory = path.join(root, "cache")
       const hyprDirectory = path.join(home, ".config", "hypr")
 
       return Paths.of({
-        configPath: path.join(configHome, "stt", "config.json"),
-        historyPath: path.join(dataHome, "stt", "history.sqlite"),
+        configPath: path.join(root, "config.json"),
+        historyPath: path.join(root, "data", "history.sqlite"),
         migrationsDirectory: path.join(repository, "migrations"),
         runtimeDirectory,
         cacheDirectory,

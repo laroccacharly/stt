@@ -28,7 +28,7 @@ test.concurrent("provider set is remembered and listed, and phonon defaults", ()
       expect(set.stdout).toBe("Using OpenRouter (MAI-Transcribe 2)\n")
       const after = yield* providerLines(sandbox)
       expect(after[5]).toStartWith("* openrouter")
-      const config = yield* sandbox.readJson("config/stt/config.json")
+      const config = yield* sandbox.readJson("stt/config.json")
       expect(config).toEqual({ provider: "openrouter" })
     })
   ))
@@ -61,7 +61,7 @@ test.concurrent("provider set rejects an unknown provider", () =>
       const set = yield* sandbox.stt("provider", "set", "cartesia")
 
       expect(set.code).not.toBe(0)
-      const config = yield* sandbox.read("config/stt/config.json")
+      const config = yield* sandbox.read("stt/config.json")
       expect(config).toBe("")
     })
   ))
@@ -72,7 +72,7 @@ test.concurrent("choosing phonon downloads the model, then providers only update
       const sandbox = yield* makeSandbox()
       yield* sandbox.sttOk("provider", "set", "phonon-2.5-en")
       const uv = yield* sandbox.read("uv")
-      expect(uv).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "phonon.py")} --prepare\n`)
+      expect(uv).toBe(`run --quiet --script ${sandbox.path("stt", "cache", "phonon.py")} --prepare\n`)
       yield* sandbox.sttOk("provider", "set", "openrouter")
       const systemctl = yield* sandbox.read("systemctl")
       expect(systemctl).toBe("")
@@ -85,8 +85,8 @@ test.concurrent("choosing Qwen prepares its model and saves the provider", () =>
       const sandbox = yield* makeSandbox()
       yield* sandbox.sttOk("provider", "set", "qwen3-asr-1.7b")
       const uv = yield* sandbox.read("uv")
-      expect(uv).toBe(`run --quiet --script ${sandbox.path("cache", "stt", "qwen.py")} --prepare\n`)
-      const config = yield* sandbox.readJson("config/stt/config.json")
+      expect(uv).toBe(`run --quiet --script ${sandbox.path("stt", "cache", "qwen.py")} --prepare\n`)
+      const config = yield* sandbox.readJson("stt/config.json")
       expect(config).toEqual({ provider: "qwen3-asr-1.7b" })
     })
   ))
@@ -103,12 +103,12 @@ test.concurrent("choosing Fluid Speech Pro or Cohere 2 prepares their models and
       const uv = yield* sandbox.read("uv")
       const prepared = Arr.map(
         ["fluid.py", "cohere.py", "cohere_nano.py"],
-        (script) => `run --quiet --script ${sandbox.path("cache", "stt", script)} --prepare\n`
+        (script) => `run --quiet --script ${sandbox.path("stt", "cache", script)} --prepare\n`
       )
       expect(uv).toBe(Arr.join(prepared, ""))
-      const copied = yield* fs.exists(sandbox.path("cache", "stt", "cohere_v2.py"))
+      const copied = yield* fs.exists(sandbox.path("stt", "cache", "cohere_v2.py"))
       expect(copied).toBe(true)
-      const config = yield* sandbox.readJson("config/stt/config.json")
+      const config = yield* sandbox.readJson("stt/config.json")
       expect(config).toEqual({ provider: "cohere-transcribe-2.0-nano" })
     })
   ))
@@ -117,7 +117,7 @@ test.concurrent("the mic is set and unset with stt config, and setting the provi
   runTest(
     Effect.gen(function* () {
       const sandbox = yield* makeSandbox()
-      const config = sandbox.readJson("config/stt/config.json")
+      const config = sandbox.readJson("stt/config.json")
 
       yield* sandbox.sttOk("config", "set", "mic", "alsa_input.usb-AT_AT2040USB")
       const withMic = yield* config
@@ -180,7 +180,7 @@ test.concurrent("a history from before the transcription time was recorded is mi
   runTest(
     Effect.gen(function* () {
       const sandbox = yield* makeSandbox()
-      const path = sandbox.path("data", "stt", "history.sqlite")
+      const path = sandbox.path("stt", "data", "history.sqlite")
       yield* oldHistory(path)
 
       const listed = yield* sandbox.stt("history", "ls")
@@ -223,7 +223,7 @@ test.concurrent("manages the API server as a systemd user service", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const sandbox = yield* makeSandbox()
-      const unitPath = "config/systemd/user/stt-server.service"
+      const unitPath = "home/.config/systemd/user/stt-server.service"
       const systemctl = sandbox.read("systemctl")
 
       yield* sandbox.sttOk("service", "install")

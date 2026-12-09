@@ -243,7 +243,7 @@ test.concurrent("phonon transcribes through its socket without touching systemd 
   runTest(
     Effect.gen(function* () {
       const sandbox = yield* makeSandbox()
-      const phonon = yield* fakePhonon(sandbox.path("runtime", "stt", "phonon.sock"), { text: " local words " })
+      const phonon = yield* fakePhonon(sandbox.path("stt", "run", "phonon.sock"), { text: " local words " })
       yield* sandbox.startServer
 
       yield* sandbox.dictate()
@@ -262,7 +262,7 @@ test.concurrent("a phonon error is notified", () =>
   runTest(
     Effect.gen(function* () {
       const sandbox = yield* makeSandbox()
-      yield* fakePhonon(sandbox.path("runtime", "stt", "phonon.sock"), { error: "ValueError: bad audio" })
+      yield* fakePhonon(sandbox.path("stt", "run", "phonon.sock"), { error: "ValueError: bad audio" })
       yield* sandbox.startServer
 
       yield* sandbox.dictate()

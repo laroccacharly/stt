@@ -15,7 +15,8 @@ through ffmpeg).
   through the server (`client/`), which owns the model process.
 - Plumbing comes from `effect-lib` (`github:laroccacharly/effect-lib`):
   `credentials` (OPENROUTER_API_KEY, `stt login`), `systemd`, `json-store`
-  (`~/.config/stt/config.json`) and `stt`.
+  (`~/.stt/config.json`; history in `~/.stt/data/`, uv scripts and
+  models in `~/.stt/cache/`, sockets in `~/.stt/run/`) and `stt`.
 - The waveform overlay is the `overlay` package
   (`github:laroccacharly/overlay`, napi-rs), installed from a tag that ships
   the prebuilt native module.

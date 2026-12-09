@@ -3,7 +3,7 @@ import * as JsonStore from "effect-lib/json-store"
 import { Paths } from "../paths.ts"
 import { DEFAULT_PROVIDER, ProviderName } from "../provider/provider.ts"
 
-// Settings in `$XDG_CONFIG_HOME/stt/config.json`: the provider from `stt provider set`, and the PipeWire node
+// Settings in `~/.stt/config.json`: the provider from `stt provider set`, and the PipeWire node
 // name of the microphone from `stt config set mic` (or the bar widget). Both optional, so either can be set first.
 export const Config = Schema.Struct({
   provider: Schema.optionalKey(ProviderName),

@@ -24,13 +24,15 @@ const words = (text: string) =>
     Arr.join(" ")
   )
 
-// The real uv, home and cache, so the model's environment and download are reused.
+// The real uv, home and stt cache, so the model's environment and download are reused.
 const realModelSandbox = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const home = yield* Config.String("HOME")
-  const cache = yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(path.join(home, ".cache")))
-  const sandbox = yield* makeSandbox({ HOME: home, XDG_CACHE_HOME: cache })
+  const sandbox = yield* makeSandbox({ HOME: home })
+  const cache = path.join(home, ".stt", "cache")
+  yield* fs.makeDirectory(cache, { recursive: true })
+  yield* fs.symlink(cache, sandbox.path("stt", "cache"))
   yield* fs.remove(path.join(sandbox.bin, "uv"))
   return sandbox
 })
@@ -59,7 +61,7 @@ live(
         const sandbox = yield* realModelSandbox
         yield* sandbox.startServer
         yield* transcribesSpeech(sandbox)
-        const socket = sandbox.path("runtime", "stt", "phonon.sock")
+        const socket = sandbox.path("stt", "run", "phonon.sock")
         const running = yield* modelProcesses(socket)
         expect(running.length).toBeGreaterThan(0)
 

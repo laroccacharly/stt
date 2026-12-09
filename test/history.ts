@@ -49,7 +49,7 @@ const readRows = (path: string) =>
 // The dictations saved in the sandbox's history, oldest first.
 export const savedDictations = Effect.fn("history.savedDictations")(function* (sandbox: Sandbox) {
   const fs = yield* FileSystem.FileSystem
-  const path = sandbox.path("data", "stt", "history.sqlite")
+  const path = sandbox.path("stt", "data", "history.sqlite")
   const exists = yield* fs.exists(path)
   if (!exists) {
     return []
