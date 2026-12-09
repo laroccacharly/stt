@@ -1,6 +1,6 @@
 {
   "name": "stt",
-  "version": "1.14.1",
+  "version": "1.15.0",
   "private": true,
   "description": "Speech to text for Hyprland: press End, speak, press End again",
   "license": "MIT",
@@ -20,15 +20,15 @@
     "release:client": "bun ./scripts/release-client.ts"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.2",
-    "effect": "4.1.2",
-    "effect-lib": "github:laroccacharly/effect-lib#v0.52.0",
+    "@effect/platform-bun": "4.2.1",
+    "effect": "4.2.1",
+    "effect-lib": "github:laroccacharly/effect-lib#v0.56.0",
     "overlay": "github:laroccacharly/overlay#v0.1.1"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",
     "oxfmt": "^0.75.0",
-    "ts-lint": "github:laroccacharly/ts-lint#v0.13.0",
+    "ts-lint": "github:laroccacharly/ts-lint#v0.15.0",
     "typescript": "^7"
   }
 }

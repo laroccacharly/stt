@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
-import { Duration, Effect, FileSystem, Option, Schema, Stream } from "effect"
+import { Context, Duration, Effect, FileSystem, Layer, Option, Schema, Stream } from "effect"
 import * as Portless from "effect-lib/portless"
+import { testRegistry } from "effect-lib/portless/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { SttClient } from "../client/index.ts"
-import { startServer, type TranscriptionApi } from "../src/server/server.ts"
+import { Apis, serverLayer, type TranscriptionApi } from "../src/server/server.ts"
 import { request, runTest } from "./harness.ts"
 import { fakeOpenRouter, makeSandbox, type Sandbox } from "./sandbox.ts"
 
@@ -11,6 +12,18 @@ import { fakeOpenRouter, makeSandbox, type Sandbox } from "./sandbox.ts"
 const GONE = 2_147_483_647
 
 const UNUSED: TranscriptionApi["transcribe"] = () => Effect.succeed({ model: "test-model", provider: "test-provider", text: "unused" })
+
+// The API alone, served and registered in a portless directory of its own until the test ends.
+const startApi = Effect.fn("server.test.startApi")(function* (api: TranscriptionApi) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: "stt-portless-" })
+  const context = yield* Layer.build(
+    serverLayer.pipe(
+      Layer.provide([Layer.succeed(Apis, { transcription: api, dictation: Option.none(), settings: Option.none() }), testRegistry(directory).layer])
+    )
+  )
+  return Context.get(context, Portless.LocalServer).url
+})
 
 const ModelPid = Schema.fromJsonString(Schema.Struct({ model: Schema.Finite, server: Schema.Finite }))
 
@@ -64,13 +77,35 @@ const openRouterServer = Effect.fn("server.test.openRouterServer")(function* (re
 test("answers a health check and keeps other unknown paths JSON", () =>
   runTest(
     Effect.gen(function* () {
-      const server = yield* startServer({ prepare: Effect.void, transcribe: UNUSED }, 0)
+      const url = yield* startApi({ prepare: Effect.void, transcribe: UNUSED })
 
-      const health = yield* request(new URL("/health", server.url).href)
+      const health = yield* request(new URL("/health", url).href)
       expect(health).toEqual({ status: 200, body: { ok: true } })
 
-      const missing = yield* request(new URL("/v1/missing", server.url).href, { method: "POST" })
+      const missing = yield* request(new URL("/v1/missing", url).href, { method: "POST" })
       expect(missing).toEqual({ status: 404, body: { message: "Not found" } })
+    })
+  ))
+
+test("refuses every route to a browser page, so it cannot spend provider credits", () =>
+  runTest(
+    Effect.gen(function* () {
+      let transcribed = 0
+      const url = yield* startApi({
+        prepare: Effect.void,
+        transcribe: (path) => Effect.sync(() => transcribed++).pipe(Effect.andThen(UNUSED(path))),
+      })
+      const headers = { origin: "https://evil.example" }
+
+      const health = yield* request(new URL("/health", url).href, { headers })
+      expect(health.status).toBe(403)
+      const upload = yield* request(new URL("/v1/transcribe", url).href, {
+        method: "POST",
+        headers,
+        bytes: { data: new TextEncoder().encode("bytes"), contentType: "audio/wav" },
+      })
+      expect(upload.status).toBe(403)
+      expect(transcribed).toBe(0)
     })
   ))
 
@@ -85,10 +120,10 @@ test("accepts octet-stream and video bodies for the decoder", () =>
           Effect.andThen(UNUSED(path)),
           Effect.orDie
         )
-      const server = yield* startServer({ prepare: Effect.void, transcribe }, 0)
+      const url = yield* startApi({ prepare: Effect.void, transcribe })
 
       for (const contentType of ["application/octet-stream", "video/mp4"]) {
-        const reply = yield* request(new URL("/v1/transcribe", server.url).href, {
+        const reply = yield* request(new URL("/v1/transcribe", url).href, {
           method: "POST",
           bytes: { data: new TextEncoder().encode("bytes"), contentType },
         })

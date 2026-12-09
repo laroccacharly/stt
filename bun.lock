@@ -5,23 +5,23 @@
     "": {
       "name": "stt",
       "dependencies": {
-        "@effect/platform-bun": "4.1.2",
-        "effect": "4.1.2",
-        "effect-lib": "github:laroccacharly/effect-lib#v0.52.0",
+        "@effect/platform-bun": "4.2.1",
+        "effect": "4.2.1",
+        "effect-lib": "github:laroccacharly/effect-lib#v0.56.0",
         "overlay": "github:laroccacharly/overlay#v0.1.1",
       },
       "devDependencies": {
         "@types/bun": "^1.4.4",
         "oxfmt": "^0.75.0",
-        "ts-lint": "github:laroccacharly/ts-lint#v0.13.0",
+        "ts-lint": "github:laroccacharly/ts-lint#v0.15.0",
         "typescript": "^7",
       },
     },
   },
   "packages": {
-    "@effect/platform-bun": ["@effect/platform-bun@4.1.2", "", { "dependencies": { "@effect/platform-node-shared": "4.1.2" }, "peerDependencies": { "effect": "^4.1.2" } }, "sha512-waEAa84CITqjctgw9VdhlL9PyXRHICG3KAWTFRDPUE2XL/pfMPhO7V9oFdfx22dbAhhUzV+MHs0d9hnmy/DQ7w=="],
+    "@effect/platform-bun": ["@effect/platform-bun@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.2", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.22.1" }, "peerDependencies": { "effect": "^4.1.2" } }, "sha512-wSwl9A/G1hcVvF8nLI+YfB3EyOIDvWS6+lsTZBkmgDnPBL7m8YWZF+1HD+mdEsb52SUGfukip46Q3gRwSdk3QA=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
     "@effect/tsgo": ["@effect/tsgo@0.67.1", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.67.1", "@effect/tsgo-darwin-x64": "0.67.1", "@effect/tsgo-linux-arm": "0.67.1", "@effect/tsgo-linux-arm64": "0.67.1", "@effect/tsgo-linux-x64": "0.67.1", "@effect/tsgo-win32-arm64": "0.67.1", "@effect/tsgo-win32-x64": "0.67.1" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-rQLQ3vAStYEPQX3+gCv4AM9ehhmJjWYwY9itqFKVs9NEtRQg6msKH6qo9VYebikDPUDiKOaJJwQAeRcYeybCug=="],
 
@@ -163,9 +163,9 @@
 
     "bun-types": ["bun-types@1.4.4", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-yjrJh5oGX7mMPKGd19YXyIjmEuj4G4zNC30bs7PM9Az7NQ3ndF3j6hbeRdvJTRQEhJ/FYQwW0a2moweEi2hMxQ=="],
 
-    "effect": ["effect@4.1.2", "", {}, "sha512-d3Oah1WyKxFLFh19yWheS5IXIVaITzxZ71JkE1rkUozq/6EcJSU5nPk5bF2QrSygZ3SQoiNQB8TsxFriyMeMaQ=="],
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
-    "effect-lib": ["effect-lib@github:laroccacharly/effect-lib#60c6ef0", { "peerDependencies": { "@effect/platform-bun": "^4.1.0", "alchemy": "^2.0.0-beta.88", "effect": "^4.1.0" }, "optionalPeers": ["alchemy"], "bin": { "elib": "./src/cli.ts" } }, "laroccacharly-effect-lib-60c6ef0", "sha512-mSE+JlSSOelGonO5ddYfLaLfISW3wztF4yC5aA17fR12etD7yoNdOGaANRx8xgvMoCAI18NOHnBGZyAQ5zZ3nA=="],
+    "effect-lib": ["effect-lib@github:laroccacharly/effect-lib#51f7765", { "peerDependencies": { "@effect/platform-bun": "^4.1.0", "alchemy": "^2.0.0-beta.88", "effect": "^4.1.0" }, "optionalPeers": ["alchemy"], "bin": { "elib": "./src/cli.ts" } }, "laroccacharly-effect-lib-51f7765", "sha512-UQkSWDIfs3btNk3yoR9VT2TrY2v1eybnYxwwDLejpMzxXaLcGMDb4ANmsVfRMAtxzhgWlWBw9YR9/WpCO1xCrA=="],
 
     "overlay": ["overlay@github:laroccacharly/overlay#b0d99f7", { "peerDependencies": { "effect": "^4.0.0" } }, "laroccacharly-overlay-b0d99f7", "sha512-9rE5Be5LnVgoT4QbtyuGjvn1HLjLoVvc2L1Z+n9ZnKIiWyge5A1V4g4pJ3rUgllX2Lad68HQhNABV6MZxFivRQ=="],
 
@@ -175,12 +175,12 @@
 
     "tinypool": ["tinypool@2.2.0", "", {}, "sha512-jBrmx4lYmaC9k/mgPbylxs7kBUxHtD8256up+HjLaDFfXScKJQyil+SWXSvhAtT7XHo+yTVlpB81PGmHP8oLSQ=="],
 
-    "ts-lint": ["ts-lint@github:laroccacharly/ts-lint#069cce8", { "dependencies": { "@effect/tsgo": "0.67.1", "oxlint": "1.91.0" }, "bin": { "ts-lint": "./cli.js" } }, "laroccacharly-ts-lint-069cce8", "sha512-a4Yv4Y8Edox9g45IhHI+scec9rTTUS6DY3ArYbxr79AwkGIT/QTpwl85RTcJa4ag1nGODu+l6zrjMCvoFraM6w=="],
+    "ts-lint": ["ts-lint@github:laroccacharly/ts-lint#e0474e8", { "dependencies": { "@effect/tsgo": "0.67.1", "oxlint": "1.91.0" }, "bin": { "ts-lint": "./cli.js" } }, "laroccacharly-ts-lint-e0474e8", "sha512-p5JyXI2gPY4alY07CWzBn8TVgxeSL9qBAR9fXNN+7uVfKhPcilKsoFJWO//Cwx0Z2PNbM0StWKGS919YTqaVdA=="],
 
     "typescript": ["typescript@7.0.2", "", { "optionalDependencies": { "@typescript/typescript-aix-ppc64": "7.0.2", "@typescript/typescript-darwin-arm64": "7.0.2", "@typescript/typescript-darwin-x64": "7.0.2", "@typescript/typescript-freebsd-arm64": "7.0.2", "@typescript/typescript-freebsd-x64": "7.0.2", "@typescript/typescript-linux-arm": "7.0.2", "@typescript/typescript-linux-arm64": "7.0.2", "@typescript/typescript-linux-loong64": "7.0.2", "@typescript/typescript-linux-mips64el": "7.0.2", "@typescript/typescript-linux-ppc64": "7.0.2", "@typescript/typescript-linux-riscv64": "7.0.2", "@typescript/typescript-linux-s390x": "7.0.2", "@typescript/typescript-linux-x64": "7.0.2", "@typescript/typescript-netbsd-arm64": "7.0.2", "@typescript/typescript-netbsd-x64": "7.0.2", "@typescript/typescript-openbsd-arm64": "7.0.2", "@typescript/typescript-openbsd-x64": "7.0.2", "@typescript/typescript-sunos-x64": "7.0.2", "@typescript/typescript-win32-arm64": "7.0.2", "@typescript/typescript-win32-x64": "7.0.2" }, "bin": { "tsc": "bin/tsc" } }, "sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA=="],
 
     "undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
-    "ws": ["ws@8.22.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-oyL6OPYme/CmiFvNuGzeoxCJ4nOrZE2O1FwM9MWM1AsGri6nLXB2pg+lNA8aLeXMSav0J6eIVS1j6vUPzUtK9g=="],
+    "ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
   }
 }

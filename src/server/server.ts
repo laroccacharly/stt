@@ -1,6 +1,7 @@
-import { Array as Arr, Cause, Effect, FileSystem, Option, Path, Schema, type Scope, String as Str } from "effect"
-import { loopbackOnly } from "effect-lib/portless"
+import { Array as Arr, Cause, Context, Effect, FileSystem, Option, Path, Schema, type Scope, String as Str } from "effect"
+import * as Portless from "effect-lib/portless"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { SERVICE_NAME } from "../../client/constants.ts"
 import type { ProviderName } from "../provider/provider.ts"
 import type { DictationState } from "../session/dictation.ts"
 import { SetMicRequest, SetProviderRequest, type SettingsSnapshot } from "./settings.ts"
@@ -41,6 +42,16 @@ export interface DictationApi {
   readonly cancel: Effect.Effect<DictationState>
   readonly state: Effect.Effect<DictationState>
 }
+
+// What the server answers; the dictation and settings routes exist only when their API is given.
+export class Apis extends Context.Service<
+  Apis,
+  {
+    readonly transcription: TranscriptionApi
+    readonly dictation: Option.Option<DictationApi>
+    readonly settings: Option.Option<SettingsApi>
+  }
+>()("stt/server/server/Apis") {}
 
 const ToggleRequest = Schema.Struct({ display: Schema.optional(Schema.String) })
 
@@ -95,96 +106,58 @@ const transcribeRoute = (api: TranscriptionApi, fs: FileSystem.FileSystem, paths
 
 const dictationRoutes = (dictation: DictationApi) => [
   HttpRouter.route("GET", "/v1/dictation", dictation.state.pipe(Effect.map((state) => json({ state })))),
-  HttpRouter.route("POST", "/v1/dictation/cancel", loopbackOnly(dictation.cancel.pipe(Effect.map((state) => json({ state }))))),
-  HttpRouter.route(
-    "POST",
-    "/v1/dictation/toggle",
-    loopbackOnly((request) =>
-      request.json.pipe(
-        Effect.orElseSucceed(() => ({})),
-        Effect.flatMap(Schema.decodeUnknownEffect(ToggleRequest)),
-        Effect.flatMap(({ display }) => dictation.toggle(Option.fromUndefinedOr(display))),
-        Effect.map((state) => json({ state })),
-        Effect.orElseSucceed(() => json({ message: 'Expected {"display"?: string}' }, 400))
-      )
+  HttpRouter.route("POST", "/v1/dictation/cancel", dictation.cancel.pipe(Effect.map((state) => json({ state })))),
+  HttpRouter.route("POST", "/v1/dictation/toggle", (request) =>
+    request.json.pipe(
+      Effect.orElseSucceed(() => ({})),
+      Effect.flatMap(Schema.decodeUnknownEffect(ToggleRequest)),
+      Effect.flatMap(({ display }) => dictation.toggle(Option.fromUndefinedOr(display))),
+      Effect.map((state) => json({ state })),
+      Effect.orElseSucceed(() => json({ message: 'Expected {"display"?: string}' }, 400))
     )
   ),
 ]
 
 const settingsRoutes = (settings: SettingsApi) => [
-  HttpRouter.route("GET", "/v1/settings", loopbackOnly(answered(settings.get.pipe(Effect.map((snapshot) => json(snapshot)))))),
-  HttpRouter.route(
-    "PUT",
-    "/v1/settings/provider",
-    loopbackOnly((request) =>
-      request.json.pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(SetProviderRequest)),
-        Effect.matchEffect({
-          onFailure: () => Effect.succeed(json({ message: 'Expected {"provider": string}' }, 400)),
-          onSuccess: ({ provider }) => answered(settings.setProvider(provider).pipe(Effect.map((snapshot) => json(snapshot)))),
-        })
-      )
+  HttpRouter.route("GET", "/v1/settings", answered(settings.get.pipe(Effect.map((snapshot) => json(snapshot))))),
+  HttpRouter.route("PUT", "/v1/settings/provider", (request) =>
+    request.json.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(SetProviderRequest)),
+      Effect.matchEffect({
+        onFailure: () => Effect.succeed(json({ message: 'Expected {"provider": string}' }, 400)),
+        onSuccess: ({ provider }) => answered(settings.setProvider(provider).pipe(Effect.map((snapshot) => json(snapshot)))),
+      })
     )
   ),
-  HttpRouter.route(
-    "PUT",
-    "/v1/settings/mic",
-    loopbackOnly((request) =>
-      request.json.pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(SetMicRequest)),
-        Effect.matchEffect({
-          onFailure: () => Effect.succeed(json({ message: 'Expected {"mic": string}' }, 400)),
-          onSuccess: ({ mic }) => answered(settings.setMic(mic).pipe(Effect.map((snapshot) => json(snapshot)))),
-        })
-      )
+  HttpRouter.route("PUT", "/v1/settings/mic", (request) =>
+    request.json.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(SetMicRequest)),
+      Effect.matchEffect({
+        onFailure: () => Effect.succeed(json({ message: 'Expected {"mic": string}' }, 400)),
+        onSuccess: ({ mic }) => answered(settings.setMic(mic).pipe(Effect.map((snapshot) => json(snapshot)))),
+      })
     )
   ),
 ]
 
-const routes = (
-  api: TranscriptionApi,
-  dictation: Option.Option<DictationApi>,
-  settings: Option.Option<SettingsApi>,
-  fs: FileSystem.FileSystem,
-  paths: Path.Path
-) => [
-  ...Option.match(dictation, { onNone: () => [], onSome: dictationRoutes }),
-  ...Option.match(settings, { onNone: () => [], onSome: settingsRoutes }),
-  HttpRouter.route("GET", "/health", Effect.succeed(json({ ok: true }))),
-  HttpRouter.route("POST", "/v1/prepare", answered(api.prepare.pipe(Effect.as(json({}))))),
-  transcribeRoute(api, fs, paths),
-  HttpRouter.route("*", "*", Effect.succeed(json({ message: "Not found" }, 404))),
-]
-
-export interface RunningServer {
-  readonly url: URL
-}
-
-// The transcription API on 127.0.0.1 until the scope closes, which closes the listener and the router's runtime.
-export const startServer = Effect.fn("server.start")(function* (
-  api: TranscriptionApi,
-  port = 0,
-  dictation: Option.Option<DictationApi> = Option.none(),
-  settings: Option.Option<SettingsApi> = Option.none()
-): Effect.fn.Return<RunningServer, never, FileSystem.FileSystem | Path.Path | Scope.Scope> {
+const routes = Effect.fn("server.routes")(function* (): Effect.fn.Return<ReadonlyArray<HttpRouter.Route>, never, Apis | FileSystem.FileSystem | Path.Path> {
+  const { transcription, dictation, settings } = yield* Apis
   const fs = yield* FileSystem.FileSystem
   const paths = yield* Path.Path
-  const http = yield* Effect.acquireRelease(
-    Effect.sync(() => HttpRouter.toWebHandler(HttpRouter.addAll(routes(api, dictation, settings, fs, paths)), { disableLogger: true })),
-    (handler) => Effect.promise(() => handler.dispose())
-  )
-  const server = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      Bun.serve({
-        hostname: "127.0.0.1",
-        port,
-        maxRequestBodySize: MAX_BYTES,
-        // A long file or a cold model load keeps a request silent for minutes; Bun would close it after 10 s.
-        idleTimeout: 0,
-        fetch: (request) => http.handler(request),
-      })
-    ),
-    (running) => Effect.promise(() => running.stop(true))
-  )
-  return { url: server.url }
+  return [
+    ...Option.match(dictation, { onNone: () => [], onSome: dictationRoutes }),
+    ...Option.match(settings, { onNone: () => [], onSome: settingsRoutes }),
+    HttpRouter.route("GET", "/health", Effect.succeed(json({ ok: true }))),
+    HttpRouter.route("POST", "/v1/prepare", answered(transcription.prepare.pipe(Effect.as(json({}))))),
+    transcribeRoute(transcription, fs, paths),
+    HttpRouter.route("*", "*", Effect.succeed(json({ message: "Not found" }, 404))),
+  ]
+})
+
+// The API on 127.0.0.1 at a port the OS picks, registered with portless until the layer closes. `serveApp` guards every
+// route, so a browser page cannot spend provider credits; the CLI, the bar widget and stt-client send no Origin header.
+export const serverLayer = Portless.serveApp(SERVICE_NAME, HttpRouter.addAll(routes()), {
+  disableLogger: true,
+  // A long file or a cold model load keeps a request silent for minutes; Bun would close it after 10 s.
+  server: { maxRequestBodySize: MAX_BYTES, idleTimeout: 0 },
 })
