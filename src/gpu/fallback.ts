@@ -1,5 +1,6 @@
 import { Cause, Clock, Context, Effect, Layer, Option, Ref, Schedule } from "effect"
 import type { JsonStoreError } from "effect-lib/json-store"
+import { Notifier } from "../desktop/notifier.ts"
 import { ModelControl } from "../provider/models.ts"
 import { CPU_FALLBACK, PROVIDERS, type ProviderName } from "../provider/provider.ts"
 import { TranscriptionLock } from "../provider/transcription-lock.ts"
@@ -48,6 +49,7 @@ const makeGpuFallback = Effect.gen(function* () {
   const reader = yield* GpuReader
   const models = yield* ModelControl
   const lock = yield* TranscriptionLock
+  const notifier = yield* Notifier
   const state = yield* Ref.make(INITIAL_FALLBACK)
   const gpu = yield* Ref.make(Option.none<GpuUsage>())
   // The last read failure, so a missing nvidia-smi is logged once rather than at every poll.
@@ -89,11 +91,16 @@ const makeGpuFallback = Effect.gen(function* () {
       case "UseCpu":
         yield* Effect.logWarning(`GPU memory at ${describe(decision.usage)}: unloading ${chosen} for ${CPU_FALLBACK}`)
         yield* load(CPU_FALLBACK)
-        return yield* Ref.set(state, { onCpu: true, sinceMs: nowMs, trigger: Option.some(decision.usage) })
+        yield* Ref.set(state, { onCpu: true, sinceMs: nowMs, trigger: Option.some(decision.usage) })
+        return yield* notifier.notify(
+          `GPU memory is short (${usagePercent(decision.usage)}% used)`,
+          `${PROVIDERS[CPU_FALLBACK].label} stands in for ${PROVIDERS[chosen].label}`
+        )
       case "UseGpu":
         yield* Effect.logInfo(`GPU memory at ${describe(decision.usage)}: loading ${chosen} again`)
         yield* load(chosen)
-        return yield* Ref.set(state, INITIAL_FALLBACK)
+        yield* Ref.set(state, INITIAL_FALLBACK)
+        return yield* notifier.notify(`GPU memory freed up (${usagePercent(decision.usage)}% used)`, `${PROVIDERS[chosen].label} is back`)
     }
   })
 

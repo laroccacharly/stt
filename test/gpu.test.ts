@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Context, Deferred, Effect, Layer, Option, Schedule, Schema, type Scope } from "effect"
 import { TestClock } from "effect/testing"
+import { Notifier } from "../src/desktop/notifier.ts"
 import { POLL_INTERVAL } from "../src/gpu/constants.ts"
 import { NvidiaSmiMissingError } from "../src/gpu/errors.ts"
 import { GpuFallback } from "../src/gpu/fallback.ts"
@@ -17,7 +18,13 @@ const TOTAL = 8192
 // A GPU whose usage the test sets, and models whose loads it records: loading a model adds its VRAM, and loading the
 // CPU model frees the GPU model's.
 const makeFakeGpu = () => {
-  const gpu = { usedMiB: 3000, readable: true, provider: "cohere-transcribe-2.0" as ProviderName, loads: [] as Array<ProviderName> }
+  const gpu = {
+    usedMiB: 3000,
+    readable: true,
+    provider: "cohere-transcribe-2.0" as ProviderName,
+    loads: [] as Array<ProviderName>,
+    notified: [] as Array<string>,
+  }
   const reader = Layer.succeed(GpuReader, {
     read: Effect.gen(function* () {
       if (!gpu.readable) {
@@ -34,7 +41,13 @@ const makeFakeGpu = () => {
         gpu.usedMiB += PROVIDERS[provider].vramMiB ?? -(PROVIDERS[gpu.provider].vramMiB ?? 0)
       }),
   })
-  const layer = GpuFallback.layer.pipe(Layer.provide(reader), Layer.provide(models), Layer.provideMerge(TranscriptionLock.layer))
+  const notifier = Layer.succeed(Notifier, {
+    notify: (summary) =>
+      Effect.sync(() => {
+        gpu.notified.push(summary)
+      }),
+  })
+  const layer = GpuFallback.layer.pipe(Layer.provide(reader), Layer.provide(models), Layer.provide(notifier), Layer.provideMerge(TranscriptionLock.layer))
   return { gpu, layer }
 }
 
@@ -81,6 +94,7 @@ test("the GPU model gives way to the CPU model at 90% and comes back once it fit
       yield* poll(3200)
       yield* expectActive("cohere-transcribe-2.0")
       expect(gpu.loads).toEqual(["phonon-2.5-en", "cohere-transcribe-2.0"])
+      expect(gpu.notified).toEqual(["GPU memory is short (90% used)", "GPU memory freed up (39% used)"])
     })
   ))
 
@@ -131,6 +145,7 @@ test("an unreadable GPU or a provider off the GPU never switches models", () =>
       yield* poll(8000)
       yield* expectActive("openrouter")
       expect(gpu.loads).toEqual([])
+      expect(gpu.notified).toEqual([])
     })
   ))
 
