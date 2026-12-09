@@ -1,5 +1,6 @@
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { GpuUsage } from "../gpu/pressure.ts"
 import { PROVIDERS, ProviderName } from "../provider/provider.ts"
 
 export const ProviderChoice = Schema.Struct({
@@ -9,17 +10,23 @@ export const ProviderChoice = Schema.Struct({
 })
 export type ProviderChoice = typeof ProviderChoice.Type
 
-export const SwitchingTo = Schema.Struct({
+export const NamedProvider = Schema.Struct({
   name: ProviderName,
   label: Schema.String,
 })
-export type SwitchingTo = typeof SwitchingTo.Type
+export type NamedProvider = typeof NamedProvider.Type
 
 export const SettingsSnapshot = Schema.Struct({
   provider: ProviderName,
+  // The provider transcribing now: the chosen one, or the CPU model while the GPU is short of memory.
+  active: NamedProvider,
+  // Why `active` is not `provider`; null when it is.
+  fallback: Schema.NullOr(Schema.String),
+  // null when nvidia-smi cannot be read.
+  gpu: Schema.NullOr(GpuUsage),
   providers: Schema.Array(ProviderChoice),
   mic: Schema.String,
-  switchingTo: Schema.NullOr(SwitchingTo),
+  switchingTo: Schema.NullOr(NamedProvider),
   switchError: Schema.NullOr(Schema.String),
 })
 export type SettingsSnapshot = typeof SettingsSnapshot.Type

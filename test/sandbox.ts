@@ -22,6 +22,8 @@ const FAKES: Readonly<Record<string, string>> = {
   systemctl: `echo "$*" >> "$STT_SYSTEMCTL"; [ "$2" = is-active ] && { echo inactive; exit 3; }; exit 0`,
   hyprctl: "exit 0",
   uv: `echo "$*" >> "$STT_UV"`,
+  // The GPU's memory as "used, total" MiB from $STT_GPU; no such file reads as a machine without an NVIDIA driver.
+  "nvidia-smi": `cat "$STT_GPU" 2>/dev/null || exit 9`,
 }
 
 export interface Run {
@@ -103,6 +105,7 @@ export const makeSandbox = Effect.fn("sandbox.make")(function* (extraEnv: Env = 
     STT_NOTIFIED: path("notified"),
     STT_SYSTEMCTL: path("systemctl"),
     STT_UV: path("uv"),
+    STT_GPU: path("gpu"),
     OPENROUTER_API_KEY: KEY,
     ...extraEnv,
   }

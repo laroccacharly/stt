@@ -23,6 +23,8 @@ Item {
   readonly property var provider: Model.currentProvider(providers)
   property var switchingTo: null
   property string switchError: ""
+  // Why the CPU model stands in for the chosen GPU model, "" when it does not.
+  property string fallback: ""
 
   // Status for an in-flight mutation from this panel.
   property string actionStatus: ""
@@ -35,7 +37,8 @@ Item {
     if (lastError !== "") return lastError
     if (switchError !== "") return switchError
     if (switchingTo !== null) return "Switching to " + switchingTo.label + "…"
-    return actionStatus
+    if (actionStatus !== "") return actionStatus
+    return fallback
   }
   readonly property bool statusIsError: !reachable || lastError !== "" || switchError !== ""
 
@@ -45,6 +48,7 @@ Item {
     providers = snapshot.providers
     switchingTo = snapshot.switchingTo
     switchError = snapshot.switchError
+    fallback = snapshot.fallback
   }
 
   function request(method, path, body, onDone, onError) {

@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, type Path, Schema, type Scope, Semaphore } from "effect"
+import { Effect, Layer, Option, type Path, Schema, type Scope } from "effect"
 import { CredentialsError } from "effect-lib/credentials"
 import * as Systemd from "effect-lib/systemd"
 import { Command } from "effect/cli"
@@ -6,11 +6,15 @@ import type { Microphone } from "../../audio/microphone.ts"
 import { currentMic, currentProvider, saveMic, saveProvider } from "../../config/config.ts"
 import type { Notifier } from "../../desktop/notifier.ts"
 import type { Paster } from "../../desktop/paster.ts"
+import { GpuFallback } from "../../gpu/fallback.ts"
+import { GpuReader } from "../../gpu/reader.ts"
 import type { History } from "../../history/history.ts"
+import { ModelControl } from "../../provider/models.ts"
 import { PROVIDERS, type ProviderName } from "../../provider/provider.ts"
 import { prepareLocalProvider, stopOtherLocalProviders, transcriberFor } from "../../provider/transcriber.ts"
+import { TranscriptionLock } from "../../provider/transcription-lock.ts"
 import { Apis, serverLayer, type ApiFailure, type SettingsApi } from "../../server/server.ts"
-import { providerChoices, type SettingsSnapshot, type SwitchingTo } from "../../server/settings.ts"
+import { providerChoices, type NamedProvider, type SettingsSnapshot } from "../../server/settings.ts"
 import { dictate, makeDictations } from "../../session/dictation.ts"
 import { transcribeFile, transcribePcm } from "../../session/transcribe-file.ts"
 
@@ -35,21 +39,25 @@ type ServeServices = Effect.Services<ReturnType<typeof transcribeFile>>
 const makeApis = Effect.fn("stt.makeApis")(function* (): Effect.fn.Return<
   Apis["Service"],
   never,
-  ServeServices | Path.Path | Microphone | Notifier | Paster | History | Scope.Scope
+  ServeServices | Path.Path | Microphone | Notifier | Paster | History | TranscriptionLock | GpuFallback | Scope.Scope
 > {
   const context = yield* Effect.context<ServeServices>()
-  const lock = yield* Semaphore.make(1)
+  const lock = yield* TranscriptionLock
+  const fallback = yield* GpuFallback
   // The provider the previous transcription used, so the local model is unloaded only when it changes.
   let lastProvider: ProviderName | null = null
-  let switchingTo: SwitchingTo | null = null
+  let switchingTo: NamedProvider | null = null
   let switchError: string | null = null
 
   const settingsSnapshot: Effect.Effect<SettingsSnapshot, ApiFailure, ServeServices> = Effect.gen(function* () {
-    const provider = yield* currentProvider
+    const model = yield* fallback.status
     const mic = yield* currentMic
     return {
-      provider,
-      providers: providerChoices(provider),
+      provider: model.chosen,
+      active: { name: model.active, label: PROVIDERS[model.active].label },
+      fallback: model.notice,
+      gpu: Option.getOrNull(model.gpu),
+      providers: providerChoices(model.chosen),
       mic: Option.getOrElse(mic, () => ""),
       switchingTo,
       switchError,
@@ -76,8 +84,10 @@ const makeApis = Effect.fn("stt.makeApis")(function* (): Effect.fn.Return<
         yield* lock.withPermit(
           Effect.gen(function* () {
             yield* saveProvider(provider)
-            yield* stopOtherLocalProviders(provider)
-            lastProvider = provider
+            // Keeps the CPU model while it still stands in for a new GPU choice.
+            const { active } = yield* fallback.status
+            yield* stopOtherLocalProviders(active)
+            lastProvider = active
           })
         )
       }).pipe(
@@ -96,11 +106,11 @@ const makeApis = Effect.fn("stt.makeApis")(function* (): Effect.fn.Return<
     }, Effect.provide(context)),
   }
 
-  // One transcription at a time, with the current provider.
+  // One transcription at a time, with the chosen provider or the CPU model standing in for it.
   const transcribing = <A, E, R>(run: (provider: ProviderName) => Effect.Effect<A, E, R>) =>
     withLoginHint(
       Effect.gen(function* () {
-        const provider = yield* currentProvider
+        const { active: provider } = yield* fallback.status
         if (provider !== lastProvider) {
           yield* stopOtherLocalProviders(provider)
           lastProvider = provider
@@ -132,8 +142,12 @@ const makeApis = Effect.fn("stt.makeApis")(function* (): Effect.fn.Return<
   }
 })
 
+// Polls the GPU's memory and moves the GPU model aside under pressure, for as long as the server runs.
+const gpuFallbackLayer = GpuFallback.layer.pipe(Layer.provide(GpuReader.layer), Layer.provide(ModelControl.layer), Layer.provideMerge(TranscriptionLock.layer))
+
 // The API and the End dictation on 127.0.0.1 at a port the OS picks, registered with portless until interrupted.
-const serve = Layer.launch(serverLayer.pipe(Layer.provide(Layer.effect(Apis, makeApis()))))
+const apisLayer = Layer.effect(Apis, makeApis()).pipe(Layer.provide(gpuFallbackLayer))
+const serve = Layer.launch(serverLayer.pipe(Layer.provide(apisLayer)))
 
 export const serverCommand = Command.make("serve", {}, () => serve).pipe(
   Command.withDescription("Serve the local transcription API and the End dictation on 127.0.0.1")

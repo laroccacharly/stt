@@ -29,6 +29,7 @@ interface Settings {
   readonly mic: string
   readonly switchingTo: { readonly name: string; readonly label: string } | null
   readonly switchError: string
+  readonly fallback: string
 }
 interface Model {
   normalizeServerUrl(url: string): string
@@ -97,6 +98,7 @@ test("parseSettings decodes stt-server's /v1/settings response and rejects inval
       mic: AT2040,
       switchingTo: { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)" },
       switchError: null,
+      fallback: "GPU memory is short",
     })
   )
   expect(plain(parsed)).toEqual({
@@ -108,6 +110,7 @@ test("parseSettings decodes stt-server's /v1/settings response and rejects inval
     mic: AT2040,
     switchingTo: { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)" },
     switchError: "",
+    fallback: "GPU memory is short",
   })
   expect(plain(model.currentProvider(parsed?.providers ?? []))).toEqual({
     name: "openrouter",

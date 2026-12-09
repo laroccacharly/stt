@@ -56,6 +56,7 @@ function parseSettings(text) {
       mic: typeof raw.mic === "string" ? raw.mic : "",
       switchingTo: switchingTo,
       switchError: typeof raw.switchError === "string" ? raw.switchError : "",
+      fallback: typeof raw.fallback === "string" ? raw.fallback : "",
     }
   } catch (e) {
     return null
