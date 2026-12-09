@@ -1,7 +1,7 @@
 import { Duration } from "effect"
 
 // How often nvidia-smi is asked for the GPU's memory.
-export const POLL_INTERVAL = Duration.seconds(2)
+export const POLL_INTERVAL = Duration.seconds(10)
 
 // nvidia-smi answers in well under a second; a hung driver must not stall the poll.
 export const READ_TIMEOUT = Duration.seconds(5)
