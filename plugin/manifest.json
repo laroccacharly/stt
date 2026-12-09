@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "stt",
   "name": "stt",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "The transcription provider and microphone stt uses, in the Omarchy bar, backed by stt-server.",
   "kinds": ["bar-widget"],

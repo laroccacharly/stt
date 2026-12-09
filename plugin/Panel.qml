@@ -41,7 +41,9 @@ Panel {
 
   function tooltip() {
     var header = !stt.reachable ? "stt (server not running)" : "stt" + (stt.provider !== null ? ": " + stt.provider.label : "")
-    return [header, micLine()].join("\n")
+    var lines = [header, micLine()]
+    if (stt.reachable && stt.gpuSummary !== null) lines.push("GPU memory: " + stt.gpuSummary.text)
+    return lines.join("\n")
   }
 
   function setCursor(id) {
@@ -79,6 +81,7 @@ Panel {
 
   Service {
     id: stt
+    watching: root.opened
   }
 
   IpcHandler {
@@ -173,6 +176,16 @@ Panel {
           PanelSeparator { foreground: root.foreground }
 
           PanelSectionHeader {
+            text: "GPU MEMORY"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          GpuMeter {}
+
+          PanelSeparator { foreground: root.foreground }
+
+          PanelSectionHeader {
             text: "MICROPHONE"
             foreground: root.foreground
             fontFamily: root.fontFamily
@@ -208,6 +221,53 @@ Panel {
               subtitle: choice.device || ""
             }
           }
+        }
+      }
+    }
+  }
+
+  // The GPU's used memory as a bar and "used / total GiB (percent)", or why it is unknown.
+  component GpuMeter: Item {
+    id: gpuMeter
+    readonly property var summary: stt.gpuSummary
+
+    width: parent ? parent.width : 0
+    implicitHeight: gpuLayout.implicitHeight + Style.spacing.xl
+
+    ColumnLayout {
+      id: gpuLayout
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.leftMargin: Style.space(36)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(4)
+
+      Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        text: gpuMeter.summary !== null ? gpuMeter.summary.text : "Unknown (nvidia-smi cannot be read)"
+        color: gpuMeter.summary !== null ? root.foreground : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        elide: Text.ElideRight
+      }
+
+      Rectangle {
+        Layout.fillWidth: true
+        visible: gpuMeter.summary !== null
+        implicitHeight: Style.space(6)
+        radius: height / 2
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.15)
+
+        Rectangle {
+          anchors.left: parent.left
+          anchors.top: parent.top
+          anchors.bottom: parent.bottom
+          width: parent.width * (gpuMeter.summary !== null ? gpuMeter.summary.ratio : 0)
+          radius: parent.radius
+          color: stt.fallback !== "" ? root.urgent : root.foreground
+          Behavior on width { NumberAnimation { duration: 200 } }
         }
       }
     }

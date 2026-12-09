@@ -30,6 +30,11 @@ interface Settings {
   readonly switchingTo: { readonly name: string; readonly label: string } | null
   readonly switchError: string
   readonly fallback: string
+  readonly gpu: Gpu | null
+}
+interface Gpu {
+  readonly usedMiB: number
+  readonly totalMiB: number
 }
 interface Model {
   normalizeServerUrl(url: string): string
@@ -37,6 +42,7 @@ interface Model {
   selection(mic: string, choices: ReadonlyArray<Choice>, defaultDevice: string): object
   parseSettings(text: string): Settings | null
   currentProvider(providers: ReadonlyArray<Provider>): Provider | null
+  gpuSummary(gpu: Gpu | null): { readonly ratio: number; readonly text: string } | null
 }
 
 const source = await runTest(
@@ -49,7 +55,7 @@ const source = await runTest(
 const context = {}
 createContext(context)
 runInContext(source, context)
-const model: Model = runInContext("({ normalizeServerUrl, micChoices, selection, parseSettings, currentProvider })", context)
+const model: Model = runInContext("({ normalizeServerUrl, micChoices, selection, parseSettings, currentProvider, gpuSummary })", context)
 
 const WEBCAM = "alsa_input.usb-046d_C922_Pro_Stream_Webcam_AB12-02.analog-stereo"
 const AT2040 = "alsa_input.usb-AT_AT2040USB_202011110001-00.mono-fallback"
@@ -105,6 +111,7 @@ test("parseSettings decodes stt-server's /v1/settings response and rejects inval
       switchingTo: { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)" },
       switchError: null,
       fallback: "GPU memory is short",
+      gpu: { usedMiB: 4994, totalMiB: 8192 },
     })
   )
   expect(plain(parsed)).toEqual({
@@ -117,6 +124,7 @@ test("parseSettings decodes stt-server's /v1/settings response and rejects inval
     switchingTo: { name: "qwen3-asr-1.7b", label: "Qwen3-ASR 1.7B (local GPU)" },
     switchError: "",
     fallback: "GPU memory is short",
+    gpu: { usedMiB: 4994, totalMiB: 8192 },
   })
   expect(plain(model.currentProvider(parsed?.providers ?? []))).toEqual({
     name: "openrouter",
@@ -126,6 +134,13 @@ test("parseSettings decodes stt-server's /v1/settings response and rejects inval
   expect(model.parseSettings("")).toBeNull()
   expect(model.parseSettings("{}")).toBeNull()
   expect(model.currentProvider([])).toBeNull()
+})
+
+test("the GPU's memory reads as a share and in GiB, and is null while stt-server cannot read it", () => {
+  const parsed = model.parseSettings(encodeJson({ providers: [], gpu: { usedMiB: 4994, totalMiB: 8192 } }))
+  expect(plain(model.gpuSummary(parsed?.gpu ?? null))).toEqual({ ratio: 4994 / 8192, text: "4.9 / 8.0 GiB (61%)" })
+  expect(model.parseSettings(encodeJson({ providers: [], gpu: null }))?.gpu).toBeNull()
+  expect(model.gpuSummary(null)).toBeNull()
 })
 
 test("normalizeServerUrl trims whitespace and trailing slashes", () => {

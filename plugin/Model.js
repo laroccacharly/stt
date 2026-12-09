@@ -57,16 +57,40 @@ function parseSettings(text) {
       switchingTo: switchingTo,
       switchError: typeof raw.switchError === "string" ? raw.switchError : "",
       fallback: typeof raw.fallback === "string" ? raw.fallback : "",
+      gpu: parseGpu(raw.gpu),
     }
   } catch (e) {
     return null
   }
 }
 
+// The GPU's memory in MiB, or null while stt-server cannot read it.
+function parseGpu(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var used = Number(raw.usedMiB)
+  var total = Number(raw.totalMiB)
+  if (!isFinite(used) || !isFinite(total) || total <= 0) return null
+  return { usedMiB: used, totalMiB: total }
+}
+
+function gibibytes(mib) {
+  return (mib / 1024).toFixed(1)
+}
+
+// What the panel shows for the GPU's memory: the share used (0 to 1), and "4.9 / 8.0 GiB (61%)".
+function gpuSummary(gpu) {
+  if (!gpu) return null
+  var ratio = Math.max(0, Math.min(1, gpu.usedMiB / gpu.totalMiB))
+  return { ratio: ratio, text: gibibytes(gpu.usedMiB) + " / " + gibibytes(gpu.totalMiB) + " GiB (" + Math.round(ratio * 100) + "%)" }
+}
+
 function currentProvider(providers) {
   for (var i = 0; i < providers.length; i++) if (providers[i].current) return providers[i]
   return null
 }
+
+// How often the open panel asks stt-server for the GPU's memory, matching the server's own nvidia-smi poll.
+var gpuRefreshMs = 2000
 
 // Nerd Font Material glyphs.
 var glyphs = {

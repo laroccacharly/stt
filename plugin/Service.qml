@@ -25,6 +25,11 @@ Item {
   property string switchError: ""
   // Why the CPU model stands in for the chosen GPU model, "" when it does not.
   property string fallback: ""
+  // The GPU's memory ({usedMiB, totalMiB}), null while stt-server cannot read it.
+  property var gpu: null
+  readonly property var gpuSummary: Model.gpuSummary(gpu)
+  // True while the panel is open, so the GPU's memory stays current.
+  property bool watching: false
 
   // Status for an in-flight mutation from this panel.
   property string actionStatus: ""
@@ -49,6 +54,7 @@ Item {
     switchingTo = snapshot.switchingTo
     switchError = snapshot.switchError
     fallback = snapshot.fallback
+    gpu = snapshot.gpu
   }
 
   function request(method, path, body, onDone, onError) {
@@ -140,6 +146,13 @@ Item {
       root.serverUrl = ""
       root.reachable = false
     }
+  }
+
+  Timer {
+    interval: Model.gpuRefreshMs
+    repeat: true
+    running: root.watching && root.reachable && root.switchingTo === null
+    onTriggered: root.refresh()
   }
 
   // Only runs while waiting for stt-server to come up or while a model download/switch is in flight.
